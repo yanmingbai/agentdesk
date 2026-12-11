@@ -7,6 +7,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${HOME}/.local/bin"
+APP_ENTRY="${HOME}/.local/share/applications/agentdesk-settings.desktop"
 QODER_SKILL_DIR="${HOME}/.qoder-cn/skills/agentdesk"
 CLAUDE_SKILL_DIR="${HOME}/.claude/skills/agentdesk"
 USER_UNIT="${HOME}/.config/systemd/user/ydotoold.service"
@@ -47,6 +48,7 @@ check_deps() {
 do_uninstall() {
   info "卸载 agentdesk（仅本脚本安装的内容）"
   rm -f "$BIN_DIR/agentdesk" "$BIN_DIR/agentdesk-mcp" "$BIN_DIR/agentdesk-gate" && ok "已删除二进制"
+  rm -f "$APP_ENTRY" && ok "已删除应用菜单入口"
   rm -rf "$QODER_SKILL_DIR" && ok "已删除 Qoder 技能"
   rm -rf "$CLAUDE_SKILL_DIR" && ok "已删除 Claude 技能"
   if [ -f "$USER_UNIT" ] && grep -qF "$UNIT_MARKER" "$USER_UNIT"; then
@@ -142,6 +144,19 @@ main() {
   install -m755 "$REPO_DIR/target/release/agentdesk-mcp" "$BIN_DIR/agentdesk-mcp"
   install -m755 "$REPO_DIR/target/release/agentdesk-gate" "$BIN_DIR/agentdesk-gate"
   ok "二进制已装到 $BIN_DIR"
+  # 应用菜单入口：无请求时打开权限门设置窗口
+  mkdir -p "$(dirname "$APP_ENTRY")"
+  cat > "$APP_ENTRY" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=agentdesk 设置
+Comment=输入权限门：默认动作与等待时间
+Exec=${BIN_DIR}/agentdesk config ui
+Terminal=false
+Icon=preferences-system
+Categories=Settings;
+DESKTOP
+  ok "应用菜单入口已装到 $APP_ENTRY"
 
   if ! ldconfig -p 2>/dev/null | grep -q 'libgtk-layer-shell'; then
     warn "运行时缺少 libgtk-layer-shell0，输入权限门会降级为普通窗口；建议：sudo apt install libgtk-layer-shell0"

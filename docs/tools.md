@@ -24,7 +24,7 @@ timeout_secs = 15     # 超时秒数
 default_action = "reject"   # 超时默认：accept 或 reject
 ```
 
-CLI：`agentdesk config get`；`agentdesk config set gate.timeout_secs 30`（支持 gate.enabled / gate.timeout_secs / gate.default_action）。
+CLI：`agentdesk config get`；`agentdesk config set gate.timeout_secs 30`（支持 gate.enabled / gate.timeout_secs / gate.default_action）；`agentdesk config ui` 打开独立的图形设置窗（等价于请求弹窗里的齿轮面板，无需等待请求；安装器同时提供应用菜单「agentdesk 设置」入口）。
 
 ## doctor
 

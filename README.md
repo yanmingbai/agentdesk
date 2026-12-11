@@ -50,6 +50,8 @@ default_action = "reject"   # 或 accept
 
 `agentdesk config get` / `agentdesk config set gate.timeout_secs 30`；临时关闭：`AGENTDESK_GATE=0`。
 
+没有请求弹窗时也可以调参数：运行 `agentdesk config ui`，或从应用菜单打开「agentdesk 设置」，用的是同一套图形设置面板。
+
 ## 安装
 
 依赖（Pop!_OS 通常已具备）：`cosmic-screenshot`（截图）、`ydotool`（键鼠注入）、`wl-clipboard`（剪贴板）、Rust 工具链（构建）。构建权限门还需要 GTK3 与 layer-shell 开发包：`sudo apt install libgtk-3-dev libgtk-layer-shell-dev`（运行时缺 `libgtk-layer-shell0` 时确认窗自动降级为普通窗口）。

@@ -127,6 +127,8 @@ enum ConfigCmd {
     Get,
     /// 修改配置项：gate.enabled / gate.timeout_secs / gate.default_action
     Set { key: String, value: String },
+    /// 打开图形设置窗口（空闲时调整默认动作与等待时间）
+    Ui,
 }
 
 #[derive(Subcommand)]
@@ -374,6 +376,21 @@ async fn run(cmd: Cmd) -> Result<Value> {
                     "path": path,
                     "gate": settings,
                 }))
+            }
+            ConfigCmd::Ui => {
+                let bin = gate::gate_bin().ok_or_else(|| {
+                    anyhow::anyhow!("找不到 agentdesk-gate 可执行文件（请重新安装）")
+                })?;
+                let status = tokio::process::Command::new(&bin)
+                    .arg("--settings")
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("启动设置窗口 {} 失败: {e}", bin.display()))?;
+                if !status.success() {
+                    anyhow::bail!("设置窗口异常退出（code={:?}）", status.code());
+                }
+                Ok(json!({"ok": true}))
             }
         },
     }

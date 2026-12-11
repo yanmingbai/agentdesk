@@ -50,6 +50,8 @@ default_action = "reject"   # or "accept"
 
 `agentdesk config get` / `agentdesk config set gate.timeout_secs 30`; disable temporarily with `AGENTDESK_GATE=0`.
 
+No pending prompt? Run `agentdesk config ui`, or open "agentdesk 设置" from the app menu — same graphical settings panel.
+
 ## Install
 
 Requirements (usually present on Pop!_OS): `cosmic-screenshot`, `ydotool`, `wl-clipboard`, Rust toolchain. Building the gate also needs GTK3 and layer-shell dev packages: `sudo apt install libgtk-3-dev libgtk-layer-shell-dev` (without `libgtk-layer-shell0` at runtime the prompt degrades to a plain window).

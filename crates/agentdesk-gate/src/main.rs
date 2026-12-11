@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
     about = "agentdesk 输入权限确认窗（内部使用）"
 )]
 struct Args {
-    /// 请求说明（展示给用户，不含敏感内容）
+    /// 请求说明（展示给用户，不含敏感内容）；--settings 模式下可省略
     #[arg(long)]
-    action: String,
+    action: Option<String>,
     /// 附加信息，如目标窗口标题
     #[arg(long, default_value = "")]
     detail: String,
@@ -37,6 +37,9 @@ struct Args {
     /// 超时默认动作
     #[arg(long, value_parser = ["accept", "reject"], default_value = "reject")]
     default: String,
+    /// 仅打开设置窗口（空闲时调整参数，无请求、无倒计时）
+    #[arg(long)]
+    settings: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,6 +190,11 @@ fn refresh_chips(accept: &gtk::Button, reject: &gtk::Button, d: Decision) {
 
 fn main() {
     let args = Args::parse();
+    let settings_only = args.settings;
+    if !settings_only && args.action.is_none() {
+        eprintln!("agentdesk-gate: 缺少 --action（空闲时调整参数请用 --settings）");
+        std::process::exit(3);
+    }
     let default0 = match args.default.as_str() {
         "accept" => Decision::Accept,
         _ => Decision::Reject,
@@ -281,7 +289,11 @@ fn main() {
     gear_btn.style_context().add_class("gate-gear");
     gear_btn.set_tooltip_text(Some("修改默认动作与等待时间"));
     gear_btn.set_focus_on_click(false);
-    let title = gtk::Label::new(Some("agentdesk 请求输入权限"));
+    let title = gtk::Label::new(Some(if settings_only {
+        "agentdesk 设置"
+    } else {
+        "agentdesk 请求输入权限"
+    }));
     title.style_context().add_class("gate-title");
     title.set_xalign(0.0);
     let count = gtk::Label::new(Some(&countdown_text(
@@ -293,12 +305,19 @@ fn main() {
     title_row.pack_start(&gear_btn, false, false, 0);
     title_row.pack_start(&title, true, true, 0);
     title_row.pack_end(&count, false, false, 0);
+    if settings_only {
+        gear_btn.hide();
+        count.hide();
+    }
 
-    let action_label = gtk::Label::new(Some(&args.action));
+    let action_label = gtk::Label::new(Some(args.action.as_deref().unwrap_or("")));
     action_label.style_context().add_class("gate-action");
     action_label.set_xalign(0.0);
     action_label.set_line_wrap(true);
     action_label.set_max_width_chars(48);
+    if settings_only {
+        action_label.hide();
+    }
 
     let detail_label = gtk::Label::new(Some(&args.detail));
     detail_label.style_context().add_class("gate-detail");
@@ -367,9 +386,18 @@ fn main() {
     }
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     buttons.pack_start(&spacer, true, true, 0);
-    buttons.pack_end(&reject_btn, false, false, 0);
-    buttons.pack_end(&accept_btn, false, false, 0);
-    buttons.pack_end(&wait_btn, false, false, 0);
+    if settings_only {
+        let done_btn = gtk::Button::with_label("完成");
+        done_btn.style_context().add_class("gate-btn");
+        done_btn.style_context().add_class("accept");
+        let window_d = window.clone();
+        done_btn.connect_clicked(move |_| window_d.close());
+        buttons.pack_end(&done_btn, false, false, 0);
+    } else {
+        buttons.pack_end(&reject_btn, false, false, 0);
+        buttons.pack_end(&accept_btn, false, false, 0);
+        buttons.pack_end(&wait_btn, false, false, 0);
+    }
 
     outer.pack_start(&title_row, false, false, 0);
     outer.pack_start(&action_label, false, false, 0);
@@ -584,8 +612,8 @@ fn main() {
         }
     });
 
-    // ---- 倒计时 ----
-    {
+    // ---- 倒计时（设置模式下不生效） ----
+    if !settings_only {
         let count_c = count.clone();
         let decision_c = decision.clone();
         let window_c = window.clone();
@@ -604,12 +632,20 @@ fn main() {
     }
 
     window.show_all();
-    settings_box.hide();
+    if settings_only {
+        settings_box.show_all();
+    } else {
+        settings_box.hide();
+    }
 
     gtk::main();
-    let code = match decision.get() {
-        Some(d) => d.exit_code(),
-        None => 3,
+    let code = if settings_only {
+        0
+    } else {
+        match decision.get() {
+            Some(d) => d.exit_code(),
+            None => 3,
+        }
     };
     std::process::exit(code);
 }
