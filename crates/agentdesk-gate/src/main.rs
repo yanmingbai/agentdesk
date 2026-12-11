@@ -9,7 +9,7 @@
 // GTK 的可用信号有多个参数，统一用无类型闭包避免逐个标注
 #![allow(clippy::type_complexity)]
 
-use agentdesk_core::gate::{self, DefaultAction, GateSettings};
+use agentdesk_core::gate::{self, DefaultAction, GateSettings, Language};
 use clap::Parser;
 use gtk::glib::Propagation;
 use gtk::prelude::*;
@@ -118,6 +118,17 @@ button.gate-step {
     font-size: 11px;
 }
 button.gate-step:hover { background-color: #3d3d46; }
+combobox.gate-lang button {
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    padding: 0 8px;
+    background-color: #2a2b33;
+    color: #cfd3dc;
+    font-size: 11px;
+}
+combobox.gate-lang button:hover { background-color: #3d3d46; }
 "#;
 
 fn install_css() {
@@ -149,12 +160,110 @@ fn monitor_under_pointer() -> Option<gtk::gdk::Monitor> {
         .or_else(|| display.monitor(0))
 }
 
-fn countdown_text(remaining: Duration, default: Decision) -> String {
-    let suffix = match default {
-        Decision::Accept => "同意",
-        Decision::Reject => "拒绝",
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lang {
+    Zh,
+    En,
+}
+
+impl Lang {
+    fn core(self) -> Language {
+        match self {
+            Lang::Zh => Language::Zh,
+            Lang::En => Language::En,
+        }
+    }
+
+    fn from_core(l: Language) -> Self {
+        match l {
+            Language::Zh => Lang::Zh,
+            Language::En => Lang::En,
+        }
+    }
+}
+
+struct Texts {
+    request_title: &'static str,
+    waiting_title: &'static str,
+    settings_title: &'static str,
+    btn_accept: &'static str,
+    btn_reject: &'static str,
+    btn_wait: &'static str,
+    btn_done: &'static str,
+    word_accept: &'static str,
+    word_reject: &'static str,
+    default_action_label: &'static str,
+    wait_time_label: &'static str,
+    language_label: &'static str,
+    hint_initial: &'static str,
+    hint_saved: &'static str,
+    hint_error_prefix: &'static str,
+    gear_tooltip: &'static str,
+}
+
+const TEXTS_ZH: Texts = Texts {
+    request_title: "agentdesk 请求输入权限",
+    waiting_title: "agentdesk · 等待中",
+    settings_title: "agentdesk 设置",
+    btn_accept: "接受",
+    btn_reject: "拒绝",
+    btn_wait: "等待",
+    btn_done: "完成",
+    word_accept: "同意",
+    word_reject: "拒绝",
+    default_action_label: "超时默认动作",
+    wait_time_label: "超时等待",
+    language_label: "语言",
+    hint_initial: "改动立即保存到 config.toml",
+    hint_saved: "已保存，立即生效",
+    hint_error_prefix: "保存失败：",
+    gear_tooltip: "修改默认动作与等待时间",
+};
+
+const TEXTS_EN: Texts = Texts {
+    request_title: "agentdesk input permission",
+    waiting_title: "agentdesk · waiting",
+    settings_title: "agentdesk settings",
+    btn_accept: "Accept",
+    btn_reject: "Reject",
+    btn_wait: "Wait",
+    btn_done: "Done",
+    word_accept: "accept",
+    word_reject: "reject",
+    default_action_label: "Default on timeout",
+    wait_time_label: "Timeout",
+    language_label: "Language",
+    hint_initial: "Changes save to config.toml immediately",
+    hint_saved: "Saved, applied immediately",
+    hint_error_prefix: "Save failed: ",
+    gear_tooltip: "Change default action and timeout",
+};
+
+fn texts(l: Lang) -> &'static Texts {
+    match l {
+        Lang::Zh => &TEXTS_ZH,
+        Lang::En => &TEXTS_EN,
+    }
+}
+
+fn countdown_text(l: Lang, remaining: Duration, default: Decision) -> String {
+    let word = match (l, default) {
+        (Lang::Zh, Decision::Accept) => TEXTS_ZH.word_accept,
+        (Lang::Zh, Decision::Reject) => TEXTS_ZH.word_reject,
+        (Lang::En, Decision::Accept) => TEXTS_EN.word_accept,
+        (Lang::En, Decision::Reject) => TEXTS_EN.word_reject,
     };
-    format!("剩余 {}s · 超时自动{}", remaining.as_secs(), suffix)
+    match l {
+        Lang::Zh => format!("剩余 {}s · 超时自动{}", remaining.as_secs(), word),
+        Lang::En => format!("{}s left · auto-{} on timeout", remaining.as_secs(), word),
+    }
+}
+
+fn seconds_text(l: Lang, secs: u64) -> String {
+    match l {
+        Lang::Zh => format!("{secs} 秒"),
+        Lang::En => format!("{secs} s"),
+    }
 }
 
 /// 矢量齿轮图标（内嵌 SVG，按颜色与尺寸渲染；无 SVG 加载器时返回 None 走字形兜底）
@@ -195,6 +304,8 @@ fn main() {
         eprintln!("agentdesk-gate: 缺少 --action（空闲时调整参数请用 --settings）");
         std::process::exit(3);
     }
+    let lang: Rc<Cell<Lang>> = Rc::new(Cell::new(Lang::from_core(gate::load_language())));
+    let l0 = lang.get();
     let default0 = match args.default.as_str() {
         "accept" => Decision::Accept,
         _ => Decision::Reject,
@@ -287,16 +398,17 @@ fn main() {
     }
     gear_btn.set_relief(gtk::ReliefStyle::None);
     gear_btn.style_context().add_class("gate-gear");
-    gear_btn.set_tooltip_text(Some("修改默认动作与等待时间"));
+    gear_btn.set_tooltip_text(Some(texts(l0).gear_tooltip));
     gear_btn.set_focus_on_click(false);
     let title = gtk::Label::new(Some(if settings_only {
-        "agentdesk 设置"
+        texts(l0).settings_title
     } else {
-        "agentdesk 请求输入权限"
+        texts(l0).request_title
     }));
     title.style_context().add_class("gate-title");
     title.set_xalign(0.0);
     let count = gtk::Label::new(Some(&countdown_text(
+        l0,
         Duration::from_secs(timeout0),
         default0,
     )));
@@ -333,10 +445,10 @@ fn main() {
     settings_box.style_context().add_class("gate-settings");
 
     let def_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let def_label = gtk::Label::new(Some("超时默认动作"));
+    let def_label = gtk::Label::new(Some(texts(l0).default_action_label));
     def_label.style_context().add_class("gate-setting-label");
-    let accept_chip = gtk::Button::with_label("同意");
-    let reject_chip = gtk::Button::with_label("拒绝");
+    let accept_chip = gtk::Button::with_label(texts(l0).word_accept);
+    let reject_chip = gtk::Button::with_label(texts(l0).word_reject);
     for c in [&accept_chip, &reject_chip] {
         c.set_relief(gtk::ReliefStyle::None);
         c.set_focus_on_click(false);
@@ -347,7 +459,7 @@ fn main() {
     def_row.pack_start(&reject_chip, false, false, 0);
 
     let time_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let time_label = gtk::Label::new(Some("超时等待"));
+    let time_label = gtk::Label::new(Some(texts(l0).wait_time_label));
     time_label.style_context().add_class("gate-setting-label");
     let minus_btn = gtk::Button::with_label("−");
     let plus_btn = gtk::Button::with_label("+");
@@ -356,26 +468,41 @@ fn main() {
         b.set_focus_on_click(false);
         b.style_context().add_class("gate-step");
     }
-    let time_value = gtk::Label::new(Some(&format!("{timeout0} 秒")));
+    let time_value = gtk::Label::new(Some(&seconds_text(l0, timeout0)));
     time_value.style_context().add_class("gate-setting-value");
     time_row.pack_start(&time_label, false, false, 0);
     time_row.pack_start(&minus_btn, false, false, 0);
     time_row.pack_start(&time_value, false, false, 0);
     time_row.pack_start(&plus_btn, false, false, 0);
 
-    let settings_hint = gtk::Label::new(Some("改动立即保存到 config.toml"));
+    let lang_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let lang_label = gtk::Label::new(Some(texts(l0).language_label));
+    lang_label.style_context().add_class("gate-setting-label");
+    let lang_combo = gtk::ComboBoxText::new();
+    lang_combo.append_text("中文");
+    lang_combo.append_text("English");
+    lang_combo.set_active(Some(match l0 {
+        Lang::Zh => 0,
+        Lang::En => 1,
+    }));
+    lang_combo.style_context().add_class("gate-lang");
+    lang_row.pack_start(&lang_label, false, false, 0);
+    lang_row.pack_start(&lang_combo, false, false, 0);
+
+    let settings_hint = gtk::Label::new(Some(texts(l0).hint_initial));
     settings_hint.style_context().add_class("gate-detail");
     settings_hint.set_xalign(0.0);
 
     settings_box.pack_start(&def_row, false, false, 0);
     settings_box.pack_start(&time_row, false, false, 0);
+    settings_box.pack_start(&lang_row, false, false, 0);
     settings_box.pack_start(&settings_hint, false, false, 0);
     refresh_chips(&accept_chip, &reject_chip, default0);
 
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let accept_btn = gtk::Button::with_label("接受");
-    let reject_btn = gtk::Button::with_label("拒绝");
-    let wait_btn = gtk::Button::with_label("等待");
+    let accept_btn = gtk::Button::with_label(texts(l0).btn_accept);
+    let reject_btn = gtk::Button::with_label(texts(l0).btn_reject);
+    let wait_btn = gtk::Button::with_label(texts(l0).btn_wait);
     for (b, cls) in [
         (&accept_btn, "accept"),
         (&reject_btn, "reject"),
@@ -386,18 +513,20 @@ fn main() {
     }
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     buttons.pack_start(&spacer, true, true, 0);
-    if settings_only {
-        let done_btn = gtk::Button::with_label("完成");
+    let done_btn_opt = if settings_only {
+        let done_btn = gtk::Button::with_label(texts(l0).btn_done);
         done_btn.style_context().add_class("gate-btn");
         done_btn.style_context().add_class("accept");
         let window_d = window.clone();
         done_btn.connect_clicked(move |_| window_d.close());
         buttons.pack_end(&done_btn, false, false, 0);
+        Some(done_btn)
     } else {
         buttons.pack_end(&reject_btn, false, false, 0);
         buttons.pack_end(&accept_btn, false, false, 0);
         buttons.pack_end(&wait_btn, false, false, 0);
-    }
+        None
+    };
 
     outer.pack_start(&title_row, false, false, 0);
     outer.pack_start(&action_label, false, false, 0);
@@ -502,18 +631,20 @@ fn main() {
     let finish_r = finish.clone();
     reject_btn.connect_clicked(move |_| finish_r(Decision::Reject));
 
+    let waited = Rc::new(Cell::new(false));
     {
         let title_c = title.clone();
         let action_label_c = action_label.clone();
         let detail_label_c = detail_label.clone();
-        let waited = Rc::new(Cell::new(false));
+        let waited_c = waited.clone();
+        let lang_c = lang.clone();
         let centered_c = centered.clone();
         let settings_box_c = settings_box.clone();
         wait_btn.connect_clicked(move |btn| {
-            if waited.replace(true) {
+            if waited_c.replace(true) {
                 return;
             }
-            title_c.set_text("agentdesk · 等待中");
+            title_c.set_text(texts(lang_c.get()).waiting_title);
             action_label_c.hide();
             detail_label_c.hide();
             settings_box_c.hide();
@@ -527,15 +658,63 @@ fn main() {
     let save_settings_now = {
         let settings_s = settings.clone();
         let hint_s = settings_hint.clone();
+        let lang_s = lang.clone();
         move || match gate::save_settings(&settings_s.borrow()) {
-            Ok(_) => hint_s.set_text("已保存，立即生效"),
+            Ok(_) => hint_s.set_text(texts(lang_s.get()).hint_saved),
             Err(e) => {
                 eprintln!("agentdesk-gate: 保存设置失败: {e}");
-                hint_s.set_text(&format!("保存失败：{e}"));
+                hint_s.set_text(&format!("{}{e}", texts(lang_s.get()).hint_error_prefix));
             }
         }
     };
 
+    // 切换语言：更新全部文案并即时保存
+    let apply_lang = {
+        let title_c = title.clone();
+        let count_c = count.clone();
+        let accept_b = accept_btn.clone();
+        let reject_b = reject_btn.clone();
+        let wait_b = wait_btn.clone();
+        let done_b = done_btn_opt.clone();
+        let def_label_c = def_label.clone();
+        let time_label_c = time_label.clone();
+        let lang_label_c = lang_label.clone();
+        let accept_chip_c = accept_chip.clone();
+        let reject_chip_c = reject_chip.clone();
+        let time_value_c = time_value.clone();
+        let hint_c = settings_hint.clone();
+        let gear_c = gear_btn.clone();
+        let waited_c = waited.clone();
+        let default_c = default.clone();
+        let deadline_c = deadline.clone();
+        let settings_c = settings.clone();
+        move |l: Lang| {
+            let t = texts(l);
+            title_c.set_text(if settings_only {
+                t.settings_title
+            } else if waited_c.get() {
+                t.waiting_title
+            } else {
+                t.request_title
+            });
+            accept_b.set_label(t.btn_accept);
+            reject_b.set_label(t.btn_reject);
+            wait_b.set_label(t.btn_wait);
+            if let Some(b) = &done_b {
+                b.set_label(t.btn_done);
+            }
+            def_label_c.set_text(t.default_action_label);
+            time_label_c.set_text(t.wait_time_label);
+            lang_label_c.set_text(t.language_label);
+            accept_chip_c.set_label(t.word_accept);
+            reject_chip_c.set_label(t.word_reject);
+            time_value_c.set_text(&seconds_text(l, settings_c.borrow().timeout_secs));
+            hint_c.set_text(t.hint_initial);
+            gear_c.set_tooltip_text(Some(t.gear_tooltip));
+            let remaining = deadline_c.get().saturating_duration_since(Instant::now());
+            count_c.set_text(&countdown_text(l, remaining, default_c.get()));
+        }
+    };
     {
         let sb = settings_box.clone();
         gear_btn.connect_clicked(move |_| {
@@ -544,6 +723,27 @@ fn main() {
             } else {
                 sb.show_all();
             }
+        });
+    }
+    {
+        let lang_c = lang.clone();
+        let apply = apply_lang.clone();
+        let hint_c = settings_hint.clone();
+        lang_combo.connect_changed(move |c| {
+            let new = if c.active() == Some(1) {
+                Lang::En
+            } else {
+                Lang::Zh
+            };
+            if new == lang_c.get() {
+                return;
+            }
+            lang_c.set(new);
+            if let Err(e) = gate::save_language(new.core()) {
+                eprintln!("agentdesk-gate: 保存语言失败: {e}");
+                hint_c.set_text(&format!("{}{e}", texts(new).hint_error_prefix));
+            }
+            apply(new);
         });
     }
 
@@ -557,6 +757,7 @@ fn main() {
         let reject_c = reject_chip.clone();
         let count_c = count.clone();
         let deadline_c = deadline.clone();
+        let lang_c = lang.clone();
         let save_c = save_settings_now.clone();
         chip.connect_clicked(move |_| {
             default_c.set(decision_new);
@@ -566,7 +767,7 @@ fn main() {
             };
             refresh_chips(&accept_c, &reject_c, decision_new);
             let remaining = deadline_c.get().saturating_duration_since(Instant::now());
-            count_c.set_text(&countdown_text(remaining, decision_new));
+            count_c.set_text(&countdown_text(lang_c.get(), remaining, decision_new));
             save_c();
         });
     }
@@ -577,6 +778,7 @@ fn main() {
         let count_t = count.clone();
         let value_t = time_value.clone();
         let default_t = default.clone();
+        let lang_t = lang.clone();
         let save_t = save_settings_now.clone();
         Rc::new(move |delta: i64| {
             let mut s = settings_t.borrow_mut();
@@ -588,8 +790,12 @@ fn main() {
             drop(s);
             // 正在倒计时也按新时长重新计时
             deadline_t.set(Instant::now() + Duration::from_secs(new));
-            value_t.set_text(&format!("{new} 秒"));
-            count_t.set_text(&countdown_text(Duration::from_secs(new), default_t.get()));
+            value_t.set_text(&seconds_text(lang_t.get(), new));
+            count_t.set_text(&countdown_text(
+                lang_t.get(),
+                Duration::from_secs(new),
+                default_t.get(),
+            ));
             save_t();
         })
     };
@@ -619,6 +825,7 @@ fn main() {
         let window_c = window.clone();
         let default_c = default.clone();
         let deadline_c = deadline.clone();
+        let lang_c = lang.clone();
         gtk::glib::timeout_add_seconds_local(1, move || {
             let remaining = deadline_c.get().saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -626,16 +833,23 @@ fn main() {
                 window_c.close();
                 return gtk::glib::ControlFlow::Break;
             }
-            count_c.set_text(&countdown_text(remaining, default_c.get()));
+            count_c.set_text(&countdown_text(lang_c.get(), remaining, default_c.get()));
             gtk::glib::ControlFlow::Continue
         });
     }
 
     window.show_all();
     if settings_only {
+        // show_all 会覆盖创建阶段的 hide，这里重新收起设置模式下不需要的元素
+        gear_btn.hide();
+        count.hide();
+        action_label.hide();
         settings_box.show_all();
     } else {
         settings_box.hide();
+    }
+    if args.detail.is_empty() {
+        detail_label.hide();
     }
 
     gtk::main();

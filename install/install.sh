@@ -110,6 +110,43 @@ EOF
   ok "已创建并启动 ydotoold 用户服务（$USER_UNIT）"
 }
 
+ask_language() {
+  # 首次安装询问界面语言；已有 [ui].language、AGENTDESK_LANG 或非交互安装时走默认值
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/agentdesk/config.toml"
+  if [ -n "${AGENTDESK_LANG:-}" ]; then
+    ok "界面语言：$AGENTDESK_LANG（来自 AGENTDESK_LANG，跳过询问）"
+    return
+  fi
+  if [ -f "$cfg" ] && awk '
+      /^\[ui\]/ { in_ui = 1; next }
+      /^\[/ { in_ui = 0 }
+      in_ui && /^[[:space:]]*language[[:space:]]*=/ { found = 1 }
+      END { exit !found }
+    ' "$cfg"; then
+    ok "界面语言已设置，跳过询问"
+    return
+  fi
+  local lang="zh"
+  if [ -t 0 ] && [ -t 1 ]; then
+    echo
+    info "选择界面语言 / Choose UI language"
+    echo "  [1] 中文（默认）"
+    echo "  [2] English"
+    local choice=""
+    read -r -p "请选择 / Choose [1/2]: " choice || true
+    case "$choice" in
+      2|2[[:space:]]*|en|EN|En|english|English) lang="en" ;;
+    esac
+  else
+    warn "非交互安装，界面语言默认中文（可改：agentdesk config set ui.language zh|en）"
+  fi
+  if "$BIN_DIR/agentdesk" config set ui.language "$lang" >/dev/null 2>&1; then
+    ok "界面语言：$lang"
+  else
+    warn "写入界面语言失败，可稍后运行：agentdesk config set ui.language zh|en"
+  fi
+}
+
 print_mcp_setup() {
   echo
   info "在 MCP 客户端中注册（任选其一）"
@@ -173,6 +210,7 @@ DESKTOP
 
   install_skill
   ensure_ydotoold
+  ask_language
   print_mcp_setup
 
   echo

@@ -139,7 +139,11 @@ pub fn build_key_sequence(combo: &str) -> Result<String> {
 }
 
 pub async fn send_keys(combo: &str) -> Result<String> {
-    crate::gate::ensure_input_allowed(&format!("键盘按键：{combo}")).await?;
+    crate::gate::ensure_input_allowed(&crate::gate::localized(
+        format!("键盘按键：{combo}"),
+        format!("Keyboard shortcut: {combo}"),
+    ))
+    .await?;
     send_keys_raw(combo).await
 }
 
@@ -156,7 +160,11 @@ async fn send_keys_raw(combo: &str) -> Result<String> {
 
 /// 连续发送多个组合键，间隔 gap_ms（展开弹层等场景建议 >= 800ms）。
 pub async fn send_sequence(combos: &[String], gap_ms: u64) -> Result<Vec<String>> {
-    crate::gate::ensure_input_allowed(&format!("键盘序列：{} 组按键", combos.len())).await?;
+    crate::gate::ensure_input_allowed(&crate::gate::localized(
+        format!("键盘序列：{} 组按键", combos.len()),
+        format!("Key sequence: {} combos", combos.len()),
+    ))
+    .await?;
     let mut sent = Vec::new();
     for (i, c) in combos.iter().enumerate() {
         sent.push(send_keys_raw(c).await?);
@@ -196,7 +204,11 @@ pub async fn type_text(text: &str, mode: &str, paste_key: Option<&str>) -> Resul
         _ => ascii && text.chars().count() <= 40,
     };
     let chars = text.chars().count();
-    crate::gate::ensure_input_allowed(&format!("文本输入：{chars} 个字符")).await?;
+    crate::gate::ensure_input_allowed(&crate::gate::localized(
+        format!("文本输入：{chars} 个字符"),
+        format!("Text input: {chars} chars"),
+    ))
+    .await?;
     if use_keys {
         let prev = current_fcitx_layout().await;
         let was_pinyin = prev
@@ -245,7 +257,11 @@ pub async fn type_text(text: &str, mode: &str, paste_key: Option<&str>) -> Resul
 }
 
 pub async fn mouse_move_rel(dx: i32, dy: i32) -> Result<()> {
-    crate::gate::ensure_input_allowed(&format!("鼠标移动：相对 ({dx}, {dy})")).await?;
+    crate::gate::ensure_input_allowed(&crate::gate::localized(
+        format!("鼠标移动：相对 ({dx}, {dy})"),
+        format!("Mouse move: by ({dx}, {dy})"),
+    ))
+    .await?;
     let dxs = dx.to_string();
     let dys = dy.to_string();
     let out = run_cmd(
@@ -262,7 +278,11 @@ pub async fn mouse_move_rel(dx: i32, dy: i32) -> Result<()> {
 }
 
 pub async fn mouse_move_abs(x: i32, y: i32) -> Result<()> {
-    crate::gate::ensure_input_allowed(&format!("鼠标移动：绝对坐标 ({x}, {y})")).await?;
+    crate::gate::ensure_input_allowed(&crate::gate::localized(
+        format!("鼠标移动：绝对坐标 ({x}, {y})"),
+        format!("Mouse move: absolute ({x}, {y})"),
+    ))
+    .await?;
     let xs = x.to_string();
     let ys = y.to_string();
     let out = run_cmd(
@@ -280,10 +300,10 @@ pub async fn mouse_move_abs(x: i32, y: i32) -> Result<()> {
 
 /// 点击。COSMIC 上对部分应用注入可能无效，UI 树动作是首选路径。
 pub async fn mouse_click(button: &str, count: u32) -> Result<()> {
-    crate::gate::ensure_input_allowed(&format!(
-        "鼠标点击：{} ×{}",
-        if button.is_empty() { "left" } else { button },
-        count.max(1)
+    let button = if button.is_empty() { "left" } else { button };
+    crate::gate::ensure_input_allowed(&crate::gate::localized(
+        format!("鼠标点击：{button} ×{}", count.max(1)),
+        format!("Mouse click: {button} ×{}", count.max(1)),
     ))
     .await?;
     let code = match button {

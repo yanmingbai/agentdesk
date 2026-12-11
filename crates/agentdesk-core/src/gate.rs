@@ -35,6 +35,38 @@ pub struct GateSettings {
     pub default_action: DefaultAction,
 }
 
+/// 界面语言
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    Zh,
+    En,
+}
+
+impl Language {
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::Zh => "zh",
+            Language::En => "en",
+        }
+    }
+
+    pub fn from_code(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "zh" | "zh-cn" | "chinese" => Some(Language::Zh),
+            "en" | "en-us" | "english" => Some(Language::En),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    pub language: Language,
+}
+
 impl Default for GateSettings {
     fn default() -> Self {
         Self {
@@ -49,6 +81,8 @@ impl Default for GateSettings {
 struct FileConfig {
     #[serde(default)]
     gate: GateSettings,
+    #[serde(default)]
+    ui: UiSettings,
 }
 
 /// 配置文件路径：`AGENTDESK_CONFIG` > `$XDG_CONFIG_HOME/agentdesk/config.toml` > `~/.config/...`
@@ -77,6 +111,47 @@ pub fn load_settings() -> GateSettings {
         );
     }
     settings
+}
+
+/// 读取界面语言；文件缺失时为中文，`AGENTDESK_LANG=zh|en` 优先。
+pub fn load_language() -> Language {
+    let mut lang = std::fs::read_to_string(config_path())
+        .ok()
+        .and_then(|s| toml::from_str::<FileConfig>(&s).ok())
+        .map(|c| c.ui.language)
+        .unwrap_or_default();
+    if let Ok(v) = std::env::var("AGENTDESK_LANG")
+        && let Some(l) = Language::from_code(&v)
+    {
+        lang = l;
+    }
+    lang
+}
+
+/// 按当前界面语言二选一取文案。
+pub fn localized(zh: String, en: String) -> String {
+    match load_language() {
+        Language::Zh => zh,
+        Language::En => en,
+    }
+}
+
+/// 写回界面语言（保留文件里的其它小节与未知字段）。
+pub fn save_language(language: Language) -> Result<PathBuf> {
+    let path = config_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("创建配置目录 {} 失败", dir.display()))?;
+    }
+    let mut root: toml::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| toml::from_str(&s).ok())
+        .unwrap_or_else(|| toml::Value::Table(Default::default()));
+    let table = root.as_table_mut().context("配置文件根不是 TOML 表")?;
+    table.insert("ui".into(), toml::Value::try_from(UiSettings { language })?);
+    std::fs::write(&path, toml::to_string_pretty(&root)?)
+        .with_context(|| format!("写入配置 {} 失败", path.display()))?;
+    Ok(path)
 }
 
 /// 写回配置（保留文件里的其它小节与未知字段）。
@@ -147,39 +222,56 @@ fn acquire_queue_lock() -> Result<std::fs::File> {
     Ok(file)
 }
 
-async fn focused_window_label() -> Option<String> {
+async fn focused_window_label(lang: Language) -> Option<String> {
     let client = crate::a11y::A11yClient::connect().await.ok()?;
     let apps = client.windows().await.ok()?;
+    let prefix = match lang {
+        Language::Zh => "目标窗口：",
+        Language::En => "Target window: ",
+    };
     apps.into_iter()
         .flat_map(|a| {
             let app = a.app.clone();
+            let prefix = prefix.to_owned();
             a.windows
                 .into_iter()
                 .filter(|w| w.focused)
-                .map(move |w| format!("目标窗口：{app} — {}", w.title))
+                .map(move |w| format!("{prefix}{app} — {}", w.title))
         })
         .next()
 }
 
-fn rejection_message() -> String {
-    format!(
-        "用户拒绝或未批准本次输入操作（agentdesk 权限门）。可调时间与默认项：{}；临时关闭：AGENTDESK_GATE=0",
-        config_path().display()
-    )
+fn rejection_message(lang: Language) -> String {
+    let path = config_path();
+    let path = path.display();
+    match lang {
+        Language::Zh => format!(
+            "用户拒绝或未批准本次输入操作（agentdesk 权限门）。可调时间与默认项：{path}；临时关闭：AGENTDESK_GATE=0"
+        ),
+        Language::En => format!(
+            "Input operation rejected or not approved by the user (agentdesk permission gate). Settings: {path}; temporarily disable with AGENTDESK_GATE=0"
+        ),
+    }
 }
 
-fn decide(exit_code: Option<i32>, default_action: DefaultAction) -> Result<()> {
+fn decide(exit_code: Option<i32>, default_action: DefaultAction, lang: Language) -> Result<()> {
     match exit_code {
         Some(0) => Ok(()),
-        Some(2) => bail!(rejection_message()),
-        Some(other) => bail!(
-            "权限门异常退出（code={other}），已按拒绝处理。{}",
-            rejection_message()
-        ),
+        Some(2) => bail!(rejection_message(lang)),
+        Some(other) => match lang {
+            Language::Zh => bail!(
+                "权限门异常退出（code={other}），已按拒绝处理。{}",
+                rejection_message(lang)
+            ),
+            Language::En => bail!(
+                "Permission gate exited abnormally (code={other}); treated as a rejection. {}",
+                rejection_message(lang)
+            ),
+        },
         None => match default_action {
             // 被信号终止（极端情况）：保守按默认动作处理
             DefaultAction::Accept => Ok(()),
-            DefaultAction::Reject => bail!(rejection_message()),
+            DefaultAction::Reject => bail!(rejection_message(lang)),
         },
     }
 }
@@ -190,17 +282,21 @@ pub async fn ensure_input_allowed(action: &str) -> Result<()> {
     if !settings.enabled {
         return Ok(());
     }
-    let bin = gate_bin().with_context(|| {
-        format!(
+    let lang = load_language();
+    let bin = gate_bin().with_context(|| match lang {
+        Language::Zh => format!(
             "权限门已启用但找不到 {GATE_BIN_NAME} 可执行文件（请重新安装，或设置 AGENTDESK_GATE=0 临时关闭）"
-        )
+        ),
+        Language::En => format!(
+            "The permission gate is enabled but {GATE_BIN_NAME} was not found (reinstall, or set AGENTDESK_GATE=0 to disable temporarily)"
+        ),
     })?;
 
     let _lock = tokio::task::spawn_blocking(acquire_queue_lock)
         .await
         .context("权限门排队任务失败")??;
 
-    let detail = tokio::time::timeout(Duration::from_millis(800), focused_window_label())
+    let detail = tokio::time::timeout(Duration::from_millis(800), focused_window_label(lang))
         .await
         .ok()
         .flatten()
@@ -233,14 +329,21 @@ pub async fn ensure_input_allowed(action: &str) -> Result<()> {
         Ok(status) => status.context("等待权限门退出失败")?.code(),
         Err(_) => {
             let _ = child.kill().await;
-            bail!(
-                "权限门无响应（{}s 未退出），已拒绝本次操作。{}",
-                settings.timeout_secs.saturating_add(15),
-                rejection_message()
-            );
+            match lang {
+                Language::Zh => bail!(
+                    "权限门无响应（{}s 未退出），已拒绝本次操作。{}",
+                    settings.timeout_secs.saturating_add(15),
+                    rejection_message(lang)
+                ),
+                Language::En => bail!(
+                    "The permission gate became unresponsive (no exit within {}s); treated as a rejection. {}",
+                    settings.timeout_secs.saturating_add(15),
+                    rejection_message(lang)
+                ),
+            }
         }
     };
-    decide(code, settings.default_action)
+    decide(code, settings.default_action, lang)
 }
 
 #[cfg(test)]
@@ -292,16 +395,34 @@ mod tests {
         assert_eq!(back.timeout_secs, 30);
         assert_eq!(back.default_action, DefaultAction::Accept);
 
+        // 5) 界面语言：默认中文、文件解析、环境变量优先、保存保留 gate 小节
+        assert_eq!(load_language(), Language::Zh);
+        std::fs::write(
+            &path,
+            "[ui]\nlanguage = \"en\"\n[gate]\ntimeout_secs = 42\n",
+        )
+        .unwrap();
+        assert_eq!(load_language(), Language::En);
+        unsafe { std::env::set_var("AGENTDESK_LANG", "zh-cn") };
+        assert_eq!(load_language(), Language::Zh);
+        unsafe { std::env::remove_var("AGENTDESK_LANG") };
+        save_language(Language::En).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[ui]"));
+        assert_eq!(load_language(), Language::En);
+        // 保存语言后 gate 小节仍然完好
+        assert_eq!(load_settings().timeout_secs, 42);
+
         unsafe { std::env::remove_var("AGENTDESK_CONFIG") };
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn decide_maps_exit_codes() {
-        assert!(decide(Some(0), DefaultAction::Reject).is_ok());
-        assert!(decide(Some(2), DefaultAction::Accept).is_err());
-        assert!(decide(Some(3), DefaultAction::Accept).is_err());
-        assert!(decide(None, DefaultAction::Accept).is_ok());
-        assert!(decide(None, DefaultAction::Reject).is_err());
+        assert!(decide(Some(0), DefaultAction::Reject, Language::Zh).is_ok());
+        assert!(decide(Some(2), DefaultAction::Accept, Language::Zh).is_err());
+        assert!(decide(Some(3), DefaultAction::Accept, Language::En).is_err());
+        assert!(decide(None, DefaultAction::Accept, Language::Zh).is_ok());
+        assert!(decide(None, DefaultAction::Reject, Language::En).is_err());
     }
 }

@@ -8,9 +8,10 @@
 
 - 输入权限门：`key` / `type_text` / `mouse` 执行前弹出确认窗（接受 / 拒绝 / 等待）。等待时收起为屏幕顶部可拖动的置顶浮窗（wlr-layer-shell，不抢键盘焦点），超时未操作按配置默认动作执行
 - 权限窗左上角设置按钮：直接修改超时默认动作（同意/拒绝）与等待时间（5s 步进），改动即时保存到 config.toml 并对当前倒计时重新计时
+- 界面多语言（中文 / English）：权限窗与设置窗全部文案双语化；设置面板内「语言」下拉框切换即时生效并存盘；`agentdesk config set ui.language zh|en`；`AGENTDESK_LANG` 环境变量可临时覆盖；安装器首次安装时询问语言（非交互安装默认中文）
 - 空闲设置入口：`agentdesk config ui` 随时打开独立设置窗（无请求、无倒计时）；安装器附带应用菜单「agentdesk 设置」入口，配专属矢量图标（盾牌+光标，`assets/agentdesk.svg`）
 - `agentdesk-gate` 二进制（GTK3 + gtk-layer-shell；不支持 layer-shell 时自动降级为普通窗口；矢量 SVG 齿轮图标）
-- 配置 `~/.config/agentdesk/config.toml`（enabled / timeout_secs / default_action）与 `agentdesk config get|set` 子命令；`AGENTDESK_GATE=0` 可临时关闭
+- 配置 `~/.config/agentdesk/config.toml`（`[gate]` enabled / timeout_secs / default_action，`[ui]` language）与 `agentdesk config get|set` 子命令；`AGENTDESK_GATE=0` 可临时关闭
 - doctor 增加「输入权限门」检查；多个并发请求串行排队，一次只弹一个窗
 
 ## [0.1.0] - 2026-12-12

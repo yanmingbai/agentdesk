@@ -22,9 +22,12 @@
 enabled = true        # 临时关闭：AGENTDESK_GATE=0
 timeout_secs = 15     # 超时秒数
 default_action = "reject"   # 超时默认：accept 或 reject
+
+[ui]
+language = "zh"       # 界面语言：zh 或 en；AGENTDESK_LANG 可临时覆盖
 ```
 
-CLI：`agentdesk config get`；`agentdesk config set gate.timeout_secs 30`（支持 gate.enabled / gate.timeout_secs / gate.default_action）；`agentdesk config ui` 打开独立的图形设置窗（等价于请求弹窗里的齿轮面板，无需等待请求；安装器同时提供应用菜单「agentdesk 设置」入口）。
+CLI：`agentdesk config get`；`agentdesk config set gate.timeout_secs 30`（支持 gate.enabled / gate.timeout_secs / gate.default_action / ui.language）；`agentdesk config ui` 打开独立的图形设置窗（等价于请求弹窗里的齿轮面板，无需等待请求；安装器同时提供应用菜单「agentdesk 设置」入口）。界面语言在设置面板里用下拉框切换，即时生效；安装器首次安装时也会询问（非交互安装默认中文）。
 
 ## doctor
 

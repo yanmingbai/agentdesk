@@ -38,7 +38,7 @@ agentdesk's approach: **use the accessibility (AT-SPI) UI tree as the primary pa
 
 `key`, `type_text` and `mouse` ask the user before executing: a top-anchored, always-on-top prompt (wlr-layer-shell, does not steal keyboard focus) offers **Accept / Reject / Wait**. Wait collapses it into a draggable floating pill while the countdown continues; on timeout the configured default (reject by default) applies. This keeps agents from touching your keyboard/mouse while you work.
 
-The prompt has a **settings button** in its top-left corner: switch the timeout default action (accept/reject) and adjust the wait time in 5-second steps. Changes are saved immediately and re-arm the running countdown, no manual config editing needed.
+The prompt has a **settings button** in its top-left corner: switch the timeout default action (accept/reject), adjust the wait time in 5-second steps, and pick the UI language (中文 / English). Changes are saved immediately and re-arm the running countdown, no manual config editing needed.
 
 ```toml
 # ~/.config/agentdesk/config.toml
@@ -46,9 +46,12 @@ The prompt has a **settings button** in its top-left corner: switch the timeout 
 enabled = true
 timeout_secs = 15
 default_action = "reject"   # or "accept"
+
+[ui]
+language = "zh"             # or "en"; AGENTDESK_LANG overrides temporarily
 ```
 
-`agentdesk config get` / `agentdesk config set gate.timeout_secs 30`; disable temporarily with `AGENTDESK_GATE=0`.
+`agentdesk config get` / `agentdesk config set gate.timeout_secs 30` / `agentdesk config set ui.language en`; disable temporarily with `AGENTDESK_GATE=0`. On first install the installer asks for the UI language (non-interactive installs default to Chinese).
 
 No pending prompt? Run `agentdesk config ui`, or open "agentdesk 设置" from the app menu — same graphical settings panel.
 

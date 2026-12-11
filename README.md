@@ -38,7 +38,7 @@ agentdesk 的做法：**以无障碍（AT-SPI）UI 树为主路径**——用文
 
 `key` / `type_text` / `mouse` 在执行前会弹出确认窗（顶部置顶、不抢键盘焦点），可选**接受 / 拒绝 / 等待**；等待会收起为可拖动的悬浮小窗，倒计时继续，超时按默认动作（默认拒绝）执行。避免智能体在你工作时擅自操作键鼠。
 
-确认窗左上角有**设置按钮**：可直接切换超时默认动作（同意/拒绝）、加减等待时间（5 秒步进），改动即时保存并对当前倒计时生效，无需手改配置文件。
+确认窗左上角有**设置按钮**：可直接切换超时默认动作（同意/拒绝）、加减等待时间（5 秒步进）、切换界面语言（中文 / English），改动即时保存并对当前倒计时生效，无需手改配置文件。
 
 ```toml
 # ~/.config/agentdesk/config.toml
@@ -46,9 +46,12 @@ agentdesk 的做法：**以无障碍（AT-SPI）UI 树为主路径**——用文
 enabled = true
 timeout_secs = 15
 default_action = "reject"   # 或 accept
+
+[ui]
+language = "zh"             # 或 en；AGENTDESK_LANG 可临时覆盖
 ```
 
-`agentdesk config get` / `agentdesk config set gate.timeout_secs 30`；临时关闭：`AGENTDESK_GATE=0`。
+`agentdesk config get` / `agentdesk config set gate.timeout_secs 30` / `agentdesk config set ui.language en`；临时关闭：`AGENTDESK_GATE=0`。安装器首次安装时会询问界面语言（非交互安装默认中文）。
 
 没有请求弹窗时也可以调参数：运行 `agentdesk config ui`，或从应用菜单打开「agentdesk 设置」，用的是同一套图形设置面板。
 

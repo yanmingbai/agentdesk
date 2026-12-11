@@ -125,7 +125,7 @@ enum Cmd {
 enum ConfigCmd {
     /// 打印当前配置与配置文件路径
     Get,
-    /// 修改配置项：gate.enabled / gate.timeout_secs / gate.default_action
+    /// 修改配置项：gate.enabled / gate.timeout_secs / gate.default_action / ui.language
     Set { key: String, value: String },
     /// 打开图形设置窗口（空闲时调整默认动作与等待时间）
     Ui,
@@ -340,10 +340,21 @@ async fn run(cmd: Cmd) -> Result<Value> {
                 Ok(json!({
                     "path": gate::config_path(),
                     "gate": settings,
+                    "ui": { "language": gate::load_language().code() },
                     "gate_bin": gate::gate_bin(),
                 }))
             }
             ConfigCmd::Set { key, value } => {
+                if key == "ui.language" {
+                    let lang = gate::Language::from_code(&value)
+                        .ok_or_else(|| anyhow::anyhow!("ui.language 需为 zh 或 en"))?;
+                    let path = gate::save_language(lang)?;
+                    return Ok(json!({
+                        "ok": true,
+                        "path": path,
+                        "ui": { "language": lang.code() },
+                    }));
+                }
                 let mut settings = gate::load_settings();
                 match key.as_str() {
                     "gate.enabled" => {
@@ -367,7 +378,7 @@ async fn run(cmd: Cmd) -> Result<Value> {
                         }
                     }
                     other => anyhow::bail!(
-                        "未知配置项 {other}（支持 gate.enabled / gate.timeout_secs / gate.default_action）"
+                        "未知配置项 {other}（支持 gate.enabled / gate.timeout_secs / gate.default_action / ui.language）"
                     ),
                 }
                 let path = gate::save_settings(&settings)?;
