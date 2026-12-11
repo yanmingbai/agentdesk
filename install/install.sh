@@ -19,7 +19,7 @@ fail()  { printf '\033[1;31m  ✗\033[0m %s\n' "$*"; }
 
 need_apt_hint() {
   warn "缺少依赖，请先安装（Debian/Ubuntu/Pop!_OS）："
-  echo "      sudo apt install cosmic-utils ydotool wl-clipboard at-spi2-core"
+  echo "      sudo apt install cosmic-utils ydotool wl-clipboard at-spi2-core libgtk-3-dev libgtk-layer-shell-dev"
 }
 
 check_deps() {
@@ -33,12 +33,20 @@ check_deps() {
     exit 1
   fi
   command -v cargo >/dev/null 2>&1 || { fail "未找到 cargo，请先安装 Rust 工具链（https://rustup.rs）"; exit 1; }
+  local pc_missing=()
+  pkg-config --exists gtk+-3.0 || pc_missing+=("gtk+-3.0")
+  pkg-config --exists gtk-layer-shell-0 || pc_missing+=("gtk-layer-shell-0")
+  if [ "${#pc_missing[@]}" -gt 0 ]; then
+    warn "缺少构建依赖（pkg-config）: ${pc_missing[*]}"
+    need_apt_hint
+    exit 1
+  fi
   ok "依赖齐全"
 }
 
 do_uninstall() {
   info "卸载 agentdesk（仅本脚本安装的内容）"
-  rm -f "$BIN_DIR/agentdesk" "$BIN_DIR/agentdesk-mcp" && ok "已删除二进制"
+  rm -f "$BIN_DIR/agentdesk" "$BIN_DIR/agentdesk-mcp" "$BIN_DIR/agentdesk-gate" && ok "已删除二进制"
   rm -rf "$QODER_SKILL_DIR" && ok "已删除 Qoder 技能"
   rm -rf "$CLAUDE_SKILL_DIR" && ok "已删除 Claude 技能"
   if [ -f "$USER_UNIT" ] && grep -qF "$UNIT_MARKER" "$USER_UNIT"; then
@@ -132,7 +140,12 @@ main() {
   mkdir -p "$BIN_DIR"
   install -m755 "$REPO_DIR/target/release/agentdesk" "$BIN_DIR/agentdesk"
   install -m755 "$REPO_DIR/target/release/agentdesk-mcp" "$BIN_DIR/agentdesk-mcp"
+  install -m755 "$REPO_DIR/target/release/agentdesk-gate" "$BIN_DIR/agentdesk-gate"
   ok "二进制已装到 $BIN_DIR"
+
+  if ! ldconfig -p 2>/dev/null | grep -q 'libgtk-layer-shell'; then
+    warn "运行时缺少 libgtk-layer-shell0，输入权限门会降级为普通窗口；建议：sudo apt install libgtk-layer-shell0"
+  fi
 
   case ":$PATH:" in
     *":$BIN_DIR:"*) ok "PATH 已包含 $BIN_DIR" ;;

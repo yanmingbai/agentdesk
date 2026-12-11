@@ -24,6 +24,8 @@ description: 桌面交互层（截图、无障碍 UI 树、键鼠注入、剪贴
 - `ui_set_text` 优先用无障碍 EditableText 直接设值，失败自动回退粘贴
 - `clipboard`：`get` / `set`
 
+> **输入权限门**：`key` / `type_text` / `mouse` 执行前会弹窗请用户确认（接受 / 拒绝 / 等待），等待期间调用会阻塞到用户决定或超时（默认 15s 后按默认动作）。被拒绝说明用户不想被打扰：**不要立即重试或换工具绕开**，改为向用户说明需求或等用户明确同意后再试。`ui_click` / `ui_set_text` 等无障碍动作不弹窗。
+
 ## 已知限制（判断用哪条路）
 
 - COSMIC 原生应用（libcosmic）AT-SPI 覆盖不完整；浏览器（Chrome/Electron）、GTK、Qt 应用覆盖好

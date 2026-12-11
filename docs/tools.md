@@ -6,6 +6,25 @@
 
 ---
 
+## 输入权限门（key / type_text / mouse 前置）
+
+所有键鼠注入（`key`、`type_text`、`mouse`）在真正执行前会弹出确认窗（`agentdesk-gate`，layer-shell 置顶、不抢键盘焦点）：
+
+- **接受**：放行本次操作；**拒绝**：工具返回错误；**等待**：窗口收起为顶部小浮窗（可拖动），倒计时继续
+- 超时未操作按配置的默认动作（同意/拒绝）执行；多个并发请求自动排队，一次只弹一个
+- `ui_click` / `ui_focus` / `ui_set_text` 等无障碍动作不经过权限门
+
+配置 `~/.config/agentdesk/config.toml`：
+
+```toml
+[gate]
+enabled = true        # 临时关闭：AGENTDESK_GATE=0
+timeout_secs = 15     # 超时秒数
+default_action = "reject"   # 超时默认：accept 或 reject
+```
+
+CLI：`agentdesk config get`；`agentdesk config set gate.timeout_secs 30`（支持 gate.enabled / gate.timeout_secs / gate.default_action）。
+
 ## doctor
 
 环境自检。检查项：cosmic-screenshot、截图冒烟（含黑屏检测）、ydotoold 与 /dev/uinput、wl-clipboard、显示器布局、AT-SPI（IsEnabled 与已注册应用数）。

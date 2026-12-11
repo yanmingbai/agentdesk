@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 输入权限门：`key` / `type_text` / `mouse` 执行前弹出确认窗（接受 / 拒绝 / 等待）。等待时收起为屏幕顶部可拖动的置顶浮窗（wlr-layer-shell，不抢键盘焦点），超时未操作按配置默认动作执行
+- `agentdesk-gate` 二进制（GTK3 + gtk-layer-shell；不支持 layer-shell 时自动降级为普通窗口）
+- 配置 `~/.config/agentdesk/config.toml`（enabled / timeout_secs / default_action）与 `agentdesk config get|set` 子命令；`AGENTDESK_GATE=0` 可临时关闭
+- doctor 增加「输入权限门」检查；多个并发请求串行排队，一次只弹一个窗
+
 ## [0.1.0] - 2026-12-12
 
 首个版本，面向 Pop!_OS / COSMIC (Wayland)。

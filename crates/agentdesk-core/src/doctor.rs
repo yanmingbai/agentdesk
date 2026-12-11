@@ -190,9 +190,37 @@ pub async fn run(fix: bool) -> Result<DoctorReport> {
         ),
     ));
 
-    let core_ok = ["cosmic-screenshot", "截图冒烟", "ydotoold", "无障碍 AT-SPI"]
-        .iter()
-        .all(|n| checks.iter().any(|c| c.name == *n && c.ok));
+    // 输入权限门
+    {
+        let settings = crate::gate::load_settings();
+        let bin = crate::gate::gate_bin();
+        let ok = !settings.enabled || bin.is_some();
+        let detail = if settings.enabled {
+            format!(
+                "已启用（{}s 超时自动{}，{}）",
+                settings.timeout_secs,
+                match settings.default_action {
+                    crate::gate::DefaultAction::Accept => "同意",
+                    crate::gate::DefaultAction::Reject => "拒绝",
+                },
+                bin.map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "但找不到 agentdesk-gate".into())
+            )
+        } else {
+            "已关闭（配置 enabled=false 或 AGENTDESK_GATE=0）".to_string()
+        };
+        checks.push(check("输入权限门", ok, detail));
+    }
+
+    let core_ok = [
+        "cosmic-screenshot",
+        "截图冒烟",
+        "ydotoold",
+        "无障碍 AT-SPI",
+        "输入权限门",
+    ]
+    .iter()
+    .all(|n| checks.iter().any(|c| c.name == *n && c.ok));
 
     Ok(DoctorReport {
         session,

@@ -14,3 +14,5 @@ serde_json.workspace = true
 tokio.workspace = true
 zbus.workspace = true
 image.workspace = true
+toml.workspace = true
+fs2.workspace = true

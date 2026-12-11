@@ -34,9 +34,23 @@ agentdesk 的做法：**以无障碍（AT-SPI）UI 树为主路径**——用文
 | `clipboard` | 剪贴板读写 |
 | `wait_for` | 轮询等待文本或窗口出现 |
 
+### 输入权限门
+
+`key` / `type_text` / `mouse` 在执行前会弹出确认窗（顶部置顶、不抢键盘焦点），可选**接受 / 拒绝 / 等待**；等待会收起为可拖动的悬浮小窗，倒计时继续，超时按默认动作（默认拒绝）执行。避免智能体在你工作时擅自操作键鼠。
+
+```toml
+# ~/.config/agentdesk/config.toml
+[gate]
+enabled = true
+timeout_secs = 15
+default_action = "reject"   # 或 accept
+```
+
+`agentdesk config get` / `agentdesk config set gate.timeout_secs 30`；临时关闭：`AGENTDESK_GATE=0`。
+
 ## 安装
 
-依赖（Pop!_OS 通常已具备）：`cosmic-screenshot`（截图）、`ydotool`（键鼠注入）、`wl-clipboard`（剪贴板）、Rust 工具链（构建）。
+依赖（Pop!_OS 通常已具备）：`cosmic-screenshot`（截图）、`ydotool`（键鼠注入）、`wl-clipboard`（剪贴板）、Rust 工具链（构建）。构建权限门还需要 GTK3 与 layer-shell 开发包：`sudo apt install libgtk-3-dev libgtk-layer-shell-dev`（运行时缺 `libgtk-layer-shell0` 时确认窗自动降级为普通窗口）。
 
 ```bash
 # 一键安装：构建两个二进制 → ~/.local/bin，并安装技能文档

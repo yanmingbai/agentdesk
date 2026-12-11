@@ -1,6 +1,6 @@
 use agentdesk_core::a11y::{A11yClient, SnapshotOpts, WaitOpts};
 use agentdesk_core::capture::{self, Rect, ShotRequest};
-use agentdesk_core::{clipboard, doctor, input, store};
+use agentdesk_core::{clipboard, doctor, gate, input, store};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -114,6 +114,19 @@ enum Cmd {
         #[arg(long, default_value_t = 500)]
         interval_ms: u64,
     },
+    /// 查看/修改配置（输入权限门等）
+    Config {
+        #[command(subcommand)]
+        action: ConfigCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// 打印当前配置与配置文件路径
+    Get,
+    /// 修改配置项：gate.enabled / gate.timeout_secs / gate.default_action
+    Set { key: String, value: String },
 }
 
 #[derive(Subcommand)]
@@ -319,5 +332,49 @@ async fn run(cmd: Cmd) -> Result<Value> {
                 .await?;
             Ok(json!({"found": found.is_some(), "result": found}))
         }
+        Cmd::Config { action } => match action {
+            ConfigCmd::Get => {
+                let settings = gate::load_settings();
+                Ok(json!({
+                    "path": gate::config_path(),
+                    "gate": settings,
+                    "gate_bin": gate::gate_bin(),
+                }))
+            }
+            ConfigCmd::Set { key, value } => {
+                let mut settings = gate::load_settings();
+                match key.as_str() {
+                    "gate.enabled" => {
+                        settings.enabled = match value.as_str() {
+                            "1" | "true" | "on" | "yes" => true,
+                            "0" | "false" | "off" | "no" => false,
+                            _ => anyhow::bail!("gate.enabled 需为 true/false"),
+                        }
+                    }
+                    "gate.timeout_secs" => {
+                        settings.timeout_secs = value
+                            .parse::<u64>()
+                            .map_err(|_| anyhow::anyhow!("gate.timeout_secs 需为正整数"))?
+                            .max(1)
+                    }
+                    "gate.default_action" => {
+                        settings.default_action = match value.as_str() {
+                            "accept" => gate::DefaultAction::Accept,
+                            "reject" => gate::DefaultAction::Reject,
+                            _ => anyhow::bail!("gate.default_action 需为 accept 或 reject"),
+                        }
+                    }
+                    other => anyhow::bail!(
+                        "未知配置项 {other}（支持 gate.enabled / gate.timeout_secs / gate.default_action）"
+                    ),
+                }
+                let path = gate::save_settings(&settings)?;
+                Ok(json!({
+                    "ok": true,
+                    "path": path,
+                    "gate": settings,
+                }))
+            }
+        },
     }
 }

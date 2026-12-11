@@ -34,9 +34,23 @@ agentdesk's approach: **use the accessibility (AT-SPI) UI tree as the primary pa
 | `clipboard` | Read/write clipboard |
 | `wait_for` | Poll until text or a window appears |
 
+### Input permission gate
+
+`key`, `type_text` and `mouse` ask the user before executing: a top-anchored, always-on-top prompt (wlr-layer-shell, does not steal keyboard focus) offers **Accept / Reject / Wait**. Wait collapses it into a draggable floating pill while the countdown continues; on timeout the configured default (reject by default) applies. This keeps agents from touching your keyboard/mouse while you work.
+
+```toml
+# ~/.config/agentdesk/config.toml
+[gate]
+enabled = true
+timeout_secs = 15
+default_action = "reject"   # or "accept"
+```
+
+`agentdesk config get` / `agentdesk config set gate.timeout_secs 30`; disable temporarily with `AGENTDESK_GATE=0`.
+
 ## Install
 
-Requirements (usually present on Pop!_OS): `cosmic-screenshot`, `ydotool`, `wl-clipboard`, Rust toolchain.
+Requirements (usually present on Pop!_OS): `cosmic-screenshot`, `ydotool`, `wl-clipboard`, Rust toolchain. Building the gate also needs GTK3 and layer-shell dev packages: `sudo apt install libgtk-3-dev libgtk-layer-shell-dev` (without `libgtk-layer-shell0` at runtime the prompt degrades to a plain window).
 
 ```bash
 ./install/install.sh          # build both binaries into ~/.local/bin + install skill docs
