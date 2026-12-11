@@ -2,6 +2,8 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
+## [Unreleased]
+
 ## [0.1.0] - 2026-12-12
 
 首个版本，面向 Pop!_OS / COSMIC (Wayland)。
@@ -28,3 +30,6 @@
 - 缩放显示器（scale ≠ 1）上无障碍 bbox 与截图像素可能有偏差
 - 双屏逻辑坐标重叠时，整屏拼接图的相应区域被后绘制的屏覆盖
 - 依赖应用自身暴露 AT-SPI 树，Electron 应用可能需要 `--force-renderer-accessibility`
+
+[Unreleased]: https://github.com/yanmingbai/agentdesk/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/yanmingbai/agentdesk/releases/tag/v0.1.0
