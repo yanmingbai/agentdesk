@@ -1,0 +1,30 @@
+# Changelog
+
+本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
+
+## [0.1.0] - 2026-12-12
+
+首个版本，面向 Pop!_OS / COSMIC (Wayland)。
+
+### 新增
+
+- `agentdesk` CLI 与 `agentdesk-mcp`（stdio MCP 服务器，12 个工具）：
+  - 屏幕：`screenshot`（整屏 / 指定显示器 / 窗口 / 像素裁剪，JPEG/PNG，等比缩放）
+  - 无障碍：`windows`、`ui_snapshot`（落盘快照 + element id）、`ui_click`、`ui_focus`、`ui_set_text`、`wait_for`
+  - 输入：`key`（组合键）、`type_text`（ASCII 走注入、中文走剪贴板粘贴并还原）、`mouse`（兜底）
+  - 其它：`clipboard`（读写）、`doctor`（环境自检 + `--fix` 启用无障碍）
+- AT-SPI2 直连实现：应用/窗口枚举、UI 树遍历、动作、聚焦、写文本、等待文本或窗口出现
+- ydotool 键盘注入（fcitx5 输入法自动规避与还原）
+- cosmic-screenshot 免交互截图 + 多显示器坐标拼接
+- 快照持久化（10 分钟 TTL、最多 40 份，原子写入）
+- 智能体技能文档 `skill/SKILL.md`（触发条件写明"看屏幕 / 点按钮 / 输文字优先用它"）
+- `install/install.sh`：构建安装、技能复制（Qoder / Claude）、ydotoold 用户服务托管、`--uninstall`
+- 文档：中文 README（主）+ 英文 README，架构 / 工具 / 故障排查 / 开发指南
+- CI：fmt、clippy `-D warnings`、test、release build
+
+### 已知限制
+
+- COSMIC 下 ydotool 鼠标注入基本无效，坐标点击仅作兜底，首选 `ui_click`
+- 缩放显示器（scale ≠ 1）上无障碍 bbox 与截图像素可能有偏差
+- 双屏逻辑坐标重叠时，整屏拼接图的相应区域被后绘制的屏覆盖
+- 依赖应用自身暴露 AT-SPI 树，Electron 应用可能需要 `--force-renderer-accessibility`

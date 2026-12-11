@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/agentdesk-core", "crates/agentdesk-mcp", "crates/agentdesk-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/yanmingbai/agentdesk"
+description = "面向 AI 智能体的桌面交互层：截图、无障碍 UI 树、键鼠注入、剪贴板（MCP 服务器 + CLI）"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util", "io-std", "sync", "fs"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }

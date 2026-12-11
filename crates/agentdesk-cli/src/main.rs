@@ -1,0 +1,323 @@
+use agentdesk_core::a11y::{A11yClient, SnapshotOpts, WaitOpts};
+use agentdesk_core::capture::{self, Rect, ShotRequest};
+use agentdesk_core::{clipboard, doctor, input, store};
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+
+#[derive(Parser)]
+#[command(
+    name = "agentdesk",
+    version,
+    about = "面向 AI 智能体的桌面交互 CLI：截图 / 无障碍 UI 树 / 键鼠注入 / 剪贴板"
+)]
+struct Cli {
+    /// JSON 缩进输出
+    #[arg(long, global = true)]
+    pretty: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// 环境自检（fix 时启用无障碍桥）
+    Doctor {
+        #[arg(long)]
+        fix: bool,
+    },
+    /// 截图：full | monitor:<名称或序号>；可再加像素裁剪
+    Shot {
+        #[arg(long, default_value = "full")]
+        target: String,
+        #[arg(long)]
+        x: Option<i32>,
+        #[arg(long)]
+        y: Option<i32>,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long, default_value = "jpeg")]
+        format: String,
+        #[arg(long, default_value_t = 82)]
+        quality: u8,
+        #[arg(long)]
+        max_width: Option<u32>,
+    },
+    /// 列出应用与顶层窗口
+    Windows,
+    /// 无障碍 UI 树快照（会落盘，element id 供 click/set-text/focus 使用）
+    Snapshot {
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        window: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        max_nodes: Option<usize>,
+        #[arg(long)]
+        max_depth: Option<u32>,
+        #[arg(long)]
+        include_unnamed: bool,
+    },
+    /// 点击元素（无障碍动作）
+    Click {
+        element_id: String,
+        #[arg(long)]
+        action: Option<String>,
+    },
+    /// 聚焦元素
+    Focus { element_id: String },
+    /// 向输入控件写文本（EditableText 优先，失败回退粘贴）
+    SetText {
+        element_id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        paste_key: Option<String>,
+    },
+    /// 发送组合键，如 key "ctrl+v" 或 key ctrl+l enter --gap-ms 800
+    Key {
+        keys: Vec<String>,
+        #[arg(long, default_value_t = 800)]
+        gap_ms: u64,
+    },
+    /// 输入文本（auto：短 ASCII 按键，其余剪贴板粘贴）
+    Type {
+        #[arg(long)]
+        text: String,
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        #[arg(long)]
+        paste_key: Option<String>,
+    },
+    /// 鼠标注入（尽力而为）
+    Mouse {
+        #[command(subcommand)]
+        action: MouseCmd,
+    },
+    /// 剪贴板读写
+    Clip {
+        #[command(subcommand)]
+        action: ClipCmd,
+    },
+    /// 等待文本或窗口出现
+    Wait {
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        window: Option<String>,
+        #[arg(long, default_value_t = 15000)]
+        timeout_ms: u64,
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum MouseCmd {
+    Move {
+        #[arg(long, default_value_t = 0)]
+        dx: i32,
+        #[arg(long, default_value_t = 0)]
+        dy: i32,
+        #[arg(long)]
+        absolute: bool,
+        #[arg(long)]
+        x: Option<i32>,
+        #[arg(long)]
+        y: Option<i32>,
+    },
+    Click {
+        #[arg(long, default_value = "left")]
+        button: String,
+        #[arg(long, default_value_t = 1)]
+        count: u32,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClipCmd {
+    Get,
+    Set { text: String },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let value = run(cli.cmd).await?;
+    if cli.pretty {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!("{value}");
+    }
+    Ok(())
+}
+
+async fn run(cmd: Cmd) -> Result<Value> {
+    match cmd {
+        Cmd::Doctor { fix } => {
+            let report = doctor::run(fix).await?;
+            Ok(serde_json::to_value(&report)?)
+        }
+        Cmd::Shot {
+            target,
+            x,
+            y,
+            width,
+            height,
+            format,
+            quality,
+            max_width,
+        } => {
+            let bbox = match (x, y, width, height) {
+                (Some(x), Some(y), Some(width), Some(height)) => Some(Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }),
+                _ => None,
+            };
+            let shot = capture::screenshot(&ShotRequest {
+                target,
+                bbox,
+                format,
+                quality,
+                max_width,
+            })
+            .await?;
+            Ok(serde_json::to_value(&shot)?)
+        }
+        Cmd::Windows => {
+            let c = A11yClient::connect().await?;
+            Ok(serde_json::to_value(c.windows().await?)?)
+        }
+        Cmd::Snapshot {
+            app,
+            window,
+            query,
+            max_nodes,
+            max_depth,
+            include_unnamed,
+        } => {
+            let opts = SnapshotOpts {
+                app,
+                window,
+                query,
+                max_nodes: max_nodes.unwrap_or(300),
+                max_depth: max_depth.unwrap_or(14),
+                include_unnamed,
+            };
+            let c = A11yClient::connect().await?;
+            let (out, map) = c.snapshot(&opts).await?;
+            store::save_snapshot(&out.snapshot_id, &map)?;
+            Ok(serde_json::to_value(&out)?)
+        }
+        Cmd::Click { element_id, action } => {
+            let entry = store::resolve_element(&element_id)?;
+            let c = A11yClient::connect().await?;
+            let performed = c.element_action(&entry, action.as_deref()).await?;
+            Ok(json!({
+                "ok": true,
+                "element": {"id": element_id, "role": entry.role, "name": entry.name},
+                "action": performed
+            }))
+        }
+        Cmd::Focus { element_id } => {
+            let entry = store::resolve_element(&element_id)?;
+            let c = A11yClient::connect().await?;
+            let ok = c.element_focus(&entry).await?;
+            Ok(json!({"ok": ok, "element": {"id": element_id}}))
+        }
+        Cmd::SetText {
+            element_id,
+            text,
+            paste_key,
+        } => {
+            let entry = store::resolve_element(&element_id)?;
+            let c = A11yClient::connect().await?;
+            if c.element_set_text(&entry, &text).await.unwrap_or(false) {
+                return Ok(json!({"ok": true, "via": "a11y", "element": {"id": element_id}}));
+            }
+            let _ = c.element_focus(&entry).await;
+            agentdesk_core::util::sleep_ms(120).await;
+            let outcome = input::type_text(&text, "paste", paste_key.as_deref()).await?;
+            Ok(
+                json!({"ok": true, "via": "paste-fallback", "mode": outcome.mode, "element": {"id": element_id}}),
+            )
+        }
+        Cmd::Key { keys, gap_ms } => {
+            if keys.is_empty() {
+                anyhow::bail!("至少给一个组合键，例如 agentdesk key \"ctrl+v\"");
+            }
+            let sent = input::send_sequence(&keys, gap_ms).await?;
+            Ok(json!({"ok": true, "sent": keys, "sequences": sent}))
+        }
+        Cmd::Type {
+            text,
+            mode,
+            paste_key,
+        } => {
+            let outcome = input::type_text(&text, &mode, paste_key.as_deref()).await?;
+            Ok(serde_json::to_value(&outcome)?)
+        }
+        Cmd::Mouse { action } => match action {
+            MouseCmd::Move {
+                dx,
+                dy,
+                absolute,
+                x,
+                y,
+            } => {
+                if absolute {
+                    let (ax, ay) = match (x, y) {
+                        (Some(x), Some(y)) => (x, y),
+                        _ => anyhow::bail!("--absolute 需要 --x 与 --y"),
+                    };
+                    input::mouse_move_abs(ax, ay).await?;
+                } else {
+                    input::mouse_move_rel(dx, dy).await?;
+                }
+                Ok(json!({"ok": true, "note": "COSMIC 下坐标点击不可靠，优先用 ui 动作"}))
+            }
+            MouseCmd::Click { button, count } => {
+                input::mouse_click(&button, count).await?;
+                Ok(json!({"ok": true, "note": "注入可能对部分应用无效，优先用 ui_click"}))
+            }
+        },
+        Cmd::Clip { action } => match action {
+            ClipCmd::Get => {
+                let text = clipboard::get_text().await?;
+                let types = clipboard::list_types().await.unwrap_or_default();
+                Ok(json!({"text": text, "types": types}))
+            }
+            ClipCmd::Set { text } => {
+                clipboard::set_text(&text).await?;
+                Ok(json!({"ok": true}))
+            }
+        },
+        Cmd::Wait {
+            text,
+            window,
+            timeout_ms,
+            interval_ms,
+        } => {
+            if text.is_none() && window.is_none() {
+                anyhow::bail!("wait 需要 --text 或 --window");
+            }
+            let c = A11yClient::connect().await?;
+            let found = c
+                .wait_for(&WaitOpts {
+                    text,
+                    window,
+                    timeout_ms,
+                    interval_ms,
+                })
+                .await?;
+            Ok(json!({"found": found.is_some(), "result": found}))
+        }
+    }
+}
