@@ -57,13 +57,13 @@ do_uninstall() {
 install_skill() {
   local src="$REPO_DIR/skill/SKILL.md"
   local installed=0
-  if [ -d "${HOME}/.qoder-cn/skills" ]; then
+  if [ -d "${HOME}/.qoder-cn" ]; then
     mkdir -p "$QODER_SKILL_DIR" && cp "$src" "$QODER_SKILL_DIR/SKILL.md" && ok "技能已装到 $QODER_SKILL_DIR" && installed=1
   fi
-  if [ -d "${HOME}/.claude/skills" ]; then
+  if [ -d "${HOME}/.claude" ]; then
     mkdir -p "$CLAUDE_SKILL_DIR" && cp "$src" "$CLAUDE_SKILL_DIR/SKILL.md" && ok "技能已装到 $CLAUDE_SKILL_DIR" && installed=1
   fi
-  [ "$installed" -eq 1 ] || warn "未发现 Qoder/Claude 技能目录，跳过技能安装"
+  [ "$installed" -eq 1 ] || warn "未发现 Qoder/Claude 配置目录，跳过技能安装"
 }
 
 ensure_ydotoold() {
