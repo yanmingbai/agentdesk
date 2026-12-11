@@ -162,7 +162,11 @@ async fn send_keys_raw(combo: &str) -> Result<String> {
 pub async fn send_sequence(combos: &[String], gap_ms: u64) -> Result<Vec<String>> {
     crate::gate::ensure_input_allowed(&crate::gate::localized(
         format!("键盘序列：{} 组按键", combos.len()),
-        format!("Key sequence: {} combos", combos.len()),
+        if combos.len() == 1 {
+            "Key sequence: 1 combo".to_string()
+        } else {
+            format!("Key sequence: {} combos", combos.len())
+        },
     ))
     .await?;
     let mut sent = Vec::new();

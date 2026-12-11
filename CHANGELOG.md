@@ -14,6 +14,10 @@
 - 配置 `~/.config/agentdesk/config.toml`（`[gate]` enabled / timeout_secs / default_action，`[ui]` language）与 `agentdesk config get|set` 子命令；`AGENTDESK_GATE=0` 可临时关闭
 - doctor 增加「输入权限门」检查；多个并发请求串行排队，一次只弹一个窗
 
+### 文档
+
+- README 中英双语改版：徽章、产品截图（权限弹窗 / 设置面板，中英各一套）、亮点速览、架构图、兼容性说明；补充 MIT LICENSE 文件
+
 ## [0.1.0] - 2026-12-12
 
 首个版本，面向 Pop!_OS / COSMIC (Wayland)。
