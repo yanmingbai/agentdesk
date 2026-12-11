@@ -37,6 +37,7 @@ dependencies = [
 name = "agentdesk-gate"
 version = "0.1.0"
 dependencies = [
+ "agentdesk-core",
  "clap",
  "gtk",
  "gtk-layer-shell",

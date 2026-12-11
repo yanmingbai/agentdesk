@@ -38,6 +38,8 @@ agentdesk's approach: **use the accessibility (AT-SPI) UI tree as the primary pa
 
 `key`, `type_text` and `mouse` ask the user before executing: a top-anchored, always-on-top prompt (wlr-layer-shell, does not steal keyboard focus) offers **Accept / Reject / Wait**. Wait collapses it into a draggable floating pill while the countdown continues; on timeout the configured default (reject by default) applies. This keeps agents from touching your keyboard/mouse while you work.
 
+The prompt has a **settings button** in its top-left corner: switch the timeout default action (accept/reject) and adjust the wait time in 5-second steps. Changes are saved immediately and re-arm the running countdown, no manual config editing needed.
+
 ```toml
 # ~/.config/agentdesk/config.toml
 [gate]
