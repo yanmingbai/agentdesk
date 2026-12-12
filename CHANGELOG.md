@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### 新增
 
 - 输入权限门：`key` / `type_text` / `mouse` 执行前弹出确认窗（接受 / 拒绝 / 等待）。等待时收起为屏幕顶部可拖动的置顶浮窗（wlr-layer-shell，不抢键盘焦点），超时未操作按配置默认动作执行
@@ -45,5 +47,6 @@
 - 双屏逻辑坐标重叠时，整屏拼接图的相应区域被后绘制的屏覆盖
 - 依赖应用自身暴露 AT-SPI 树，Electron 应用可能需要 `--force-renderer-accessibility`
 
-[Unreleased]: https://github.com/yanmingbai/agentdesk/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/yanmingbai/agentdesk/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/yanmingbai/agentdesk/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yanmingbai/agentdesk/releases/tag/v0.1.0
