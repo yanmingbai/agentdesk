@@ -150,6 +150,8 @@ CLI：`agentdesk highlight --element-id '<element_id>' [--text "点这里"] [--d
 
 实现要点：由 `agentdesk-gate --highlight` 全屏透明 layer-shell 覆盖层绘制（框所在显示器，按缩放换算物理像素），鼠标穿透、不抢键盘焦点；标注进程在 `~/.cache/agentdesk/highlights/<pid>.pid` 登记。`screenshot` / `shot` 截图前向标注进程发 SIGUSR1 隐藏、截完发 SIGUSR2 恢复（约 140ms），因此 agentdesk 自己截的图里不会出现标注。
 
+坐标换算：`element_id` 时读取元素实时 extents；若该应用的 AT-SPI `ToolkitName` 为 `Chromium`（Chrome / Electron / Qoder 等）且所有启用显示器缩放一致（>1），会把其上报的物理像素坐标除以缩放比换算为逻辑坐标后再绘制。注意 `ui_snapshot` 返回的 Chromium 元素 bbox 仍是物理像素，手动传 `bbox` 时请用已换算的逻辑坐标（GTK/Qt 应用与 `windows` 的窗口 bbox 本身即逻辑坐标）。
+
 ## key
 
 | 参数 | 类型 | 说明 |

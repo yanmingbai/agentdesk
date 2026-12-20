@@ -81,6 +81,7 @@
 - 生命周期：`duration_ms`（500–60000，默认 2500）到期自动关闭；SIGTERM/SIGINT 优雅清理；进程以 `<pid>.pid` 登记到 `~/.cache/agentdesk/highlights/`，发信号前用 `/proc/<pid>/cmdline` 校验确为 `agentdesk* --highlight` 进程，避免 PID 复用误伤。
 - 与截图协同：`capture::screenshot` 在调用 cosmic-screenshot 前向所有已登记标注发 SIGUSR1（隐藏），等待 140ms，截完发 SIGUSR2（恢复）；因此 agentdesk 自己的截图不含标注。
 - `element_id` 定位：做观测绑定校验，实时 `GetExtents` 取坐标（不读快照里的旧 bbox），尺寸为 0 时拒绝；标签缺省为元素名（无名时 `[role]`），显式 `text` 优先。
+- 坐标空间：Chromium/Electron 系（AT-SPI `Application.ToolkitName` 为 `Chromium`）在缩放显示器上上报物理像素，`show_for_element` 探测到该工具包且所有启用显示器缩放一致（>1）时除以缩放比换算为逻辑坐标；GTK/Qt 等按逻辑坐标原样使用。
 
 ## MCP 协议层
 

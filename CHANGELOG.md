@@ -16,6 +16,10 @@
 
 - 更新 README / README.en / `docs/tools.md` / `docs/architecture.md` / `docs/troubleshooting.md` / `skill/SKILL.md`：工具数 12 → 15，补充 `highlight`、全局急停、观测绑定校验与 dry-run 说明
 
+### 修复
+
+- `highlight` 用 `element_id` 定位时，对 Chromium/Electron 系应用（AT-SPI 工具包名为 `Chromium`，如 Qoder、Chrome）在缩放显示器上上报的物理像素坐标自动除以缩放比换算回逻辑坐标（仅在所有启用显示器缩放一致时），修复 150% 缩放下高亮框偏移 ×1.5 的问题
+
 ## [0.2.0] - 2026-12-12
 
 ### 新增

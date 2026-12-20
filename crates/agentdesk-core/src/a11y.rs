@@ -11,6 +11,7 @@ use crate::util::debug;
 
 const I_ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const I_ACTION: &str = "org.a11y.atspi.Action";
+const I_APPLICATION: &str = "org.a11y.atspi.Application";
 const I_COMPONENT: &str = "org.a11y.atspi.Component";
 const I_EDITABLE: &str = "org.a11y.atspi.EditableText";
 const I_TEXT: &str = "org.a11y.atspi.Text";
@@ -224,6 +225,20 @@ impl A11yClient {
                 .await
                 .ok()?;
             proxy.get_property::<String>("Name").await.ok()
+        };
+        match timeout(Duration::from_millis(1500), fut).await {
+            Ok(Some(name)) => name,
+            _ => String::new(),
+        }
+    }
+
+    /// 应用声明的 AT-SPI 工具包名（如 "gtk" / "Chromium" / "qt"）。
+    pub async fn app_toolkit(&self, dest: &str) -> String {
+        let fut = async {
+            let proxy = zbus::Proxy::new(&self.conn, dest, REGISTRY_PATH, I_APPLICATION)
+                .await
+                .ok()?;
+            proxy.get_property::<String>("ToolkitName").await.ok()
         };
         match timeout(Duration::from_millis(1500), fut).await {
             Ok(Some(name)) => name,
