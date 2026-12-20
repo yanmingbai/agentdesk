@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 观测绑定校验：`ui_click` / `ui_focus` / `ui_set_text`（CLI `click` / `focus` / `set-text`）执行前读取目标节点当前的名称与角色，与快照记录不一致或节点已不可访问时拒绝并提示重新 `ui_snapshot`；元素名称本身动态变化时可传 `force: true` / `--force` 跳过
+- 输入预演（dry-run）：`key` / `type_text` / `mouse` 支持 `dry_run: true`（CLI `--dry-run`），只做参数校验并返回执行计划（将发送的按键与 uinput 序列 / 输入模式与字符数 / 鼠标动作、目标窗口、是否处于急停），不注入事件、不弹权限门、不改剪贴板
+- 全局急停开关：`agentdesk gate stop` / `agentdesk gate resume`（标志文件 `~/.cache/agentdesk/input-stopped`，`AGENTDESK_STOP_FLAG` 可覆盖；实现位于 core 的 `gate` 模块，CLI 仅暴露运维入口）；生效期间 fail-closed 拒绝一切输入注入与无障碍 UI 动作并给出中英文提示；MCP 工具 `session_stop` / `session_resume`；权限窗新增「拒绝并停止 / Reject & Stop」按钮（拒绝当前请求并写入停止标志），倒计时期间检测到外部急停（如 CLI `gate stop`）时自动按拒绝退出
+- 屏幕高亮标注 `highlight`：MCP 工具与 CLI `agentdesk highlight`，由 `agentdesk-gate --highlight` 以 GTK3 + wlr-layer-shell 全屏透明覆盖层绘制圆角矩形框与文字标签（橙色描边，位于框所在显示器，按显示器缩放换算物理像素），默认 2.5 秒后自动消失（`duration_ms` 500–60000），不抢键盘焦点、鼠标穿透，无需输入权限门；支持 `bbox`（逻辑坐标，与 `ui_snapshot` / `windows` 一致）或 `element_id`（实时读取坐标并做观测绑定校验，标签缺省为元素名）；`screenshot` / `shot` 截图时自动隐藏标注、截完恢复（`~/.cache/agentdesk/highlights/<pid>.pid` 登记 + SIGUSR1/SIGUSR2，校验目标进程命令行防误伤）
+- 权限门弹层/浮层显示的目标窗口改为经 `focused_window` 单次查询（抽取为 `a11y::focused_window`，dry-run 与权限门共用）
+
+### 文档
+
+- 更新 README / README.en / `docs/tools.md` / `docs/architecture.md` / `docs/troubleshooting.md` / `skill/SKILL.md`：工具数 12 → 15，补充 `highlight`、全局急停、观测绑定校验与 dry-run 说明
+
 ## [0.2.0] - 2026-12-12
 
 ### 新增

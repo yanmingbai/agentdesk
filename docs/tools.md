@@ -10,10 +10,11 @@
 
 所有键鼠注入（`key`、`type_text`、`mouse`）在真正执行前会弹出确认窗（`agentdesk-gate`，layer-shell 置顶、不抢键盘焦点）：
 
-- **接受**：放行本次操作；**拒绝**：工具返回错误；**等待**：窗口收起为顶部小浮窗（可拖动），倒计时继续
+- **接受**：放行本次操作；**拒绝**：工具返回错误；**等待**：窗口收起为顶部小浮窗（可拖动），倒计时继续；**拒绝并停止**：拒绝本次并写入全局急停标志，提示窗以退出码 2 关闭
 - 超时未操作按配置的默认动作（同意/拒绝）执行；多个并发请求自动排队，一次只弹一个
+- 弹窗期间每秒检查一次全局急停：若外部（如 `agentdesk gate stop`）已置急停，弹窗自动按拒绝退出；即使已获批准，检查到急停也不放行
 - 窗口左上角齿轮：展开设置面板，可直接切换超时默认动作、加减等待时间（5 秒步进，5–300s），改动即时写入 config.toml 并让当前倒计时按新时长重新计时
-- `ui_click` / `ui_focus` / `ui_set_text` 等无障碍动作不经过权限门
+- `ui_click` / `ui_focus` / `ui_set_text` 等无障碍动作不经过权限门，但受全局急停约束（见下节）
 
 配置 `~/.config/agentdesk/config.toml`：
 
@@ -28,6 +29,27 @@ language = "zh"       # 界面语言：zh 或 en；AGENTDESK_LANG 可临时覆�
 ```
 
 CLI：`agentdesk config get`；`agentdesk config set gate.timeout_secs 30`（支持 gate.enabled / gate.timeout_secs / gate.default_action / ui.language）；`agentdesk config ui` 打开独立的图形设置窗（等价于请求弹窗里的齿轮面板，无需等待请求；安装器同时提供应用菜单「agentdesk 设置」入口）。界面语言在设置面板里用下拉框切换，即时生效；安装器首次安装时也会询问（非交互安装默认中文）。
+
+## 全局急停
+
+| 工具 | 说明 |
+|---|---|
+| `session_stop` | 写入急停标志（无需参数）。之后 `key` / `type_text` / `mouse` / `ui_click` / `ui_focus` / `ui_set_text` 与粘贴回退全部立即被拒（含正在排队或倒计时的权限门请求），返回中英文提示。用户要求停下或发现操作偏离目标时立即调用 |
+| `session_resume` | 删除急停标志，恢复正常流程（无需参数） |
+
+CLI：`agentdesk gate stop` / `agentdesk gate resume`（等价）。停止标志文件默认 `~/.cache/agentdesk/input-stopped`（JSON：`{stopped_ms, reason}`），`AGENTDESK_STOP_FLAG` 可改路径；标志存在即生效（fail-closed），与权限门是否启用无关。权限窗的「拒绝并停止」按钮等价于拒绝当前请求 + `session_stop`。
+
+返回：`session_stop` → `{ok, stopped:true, path, note}`；`session_resume` → `{ok, stopped:false, was_stopped}`。
+
+## 观测绑定校验（ui_click / ui_focus / ui_set_text 前置）
+
+这三个工具（CLI `click` / `focus` / `set-text`）执行前会按快照记录（bus/path）读取目标节点**当前**的 role 与 name：
+
+- 节点已不可访问（空 / 已关闭）→ 拒绝：`观测绑定校验失败：元素 <role>「<name>」已无法访问…请重新 ui_snapshot`
+- 当前 role/name 与快照不一致 → 拒绝：`快照为 <旧>，当前为 <新>——界面已变化。请重新 ui_snapshot；若该元素名称本身是动态的，可传 force=true 跳过校验`
+- `force: true`（CLI `--force`）：跳过校验（仅用于元素名称天然动态变化的场景）
+
+`highlight` 用 `element_id` 定位时同样做此校验（可传 `force`）。
 
 ## doctor
 
@@ -84,12 +106,18 @@ CLI：`agentdesk snapshot --app chrome --query 保存`
 |---|---|---|
 | `element_id` | string | 必填 |
 | `action` | string | 指定动作名；缺省按 click→press→activate→toggle→open 选择 |
+| `force` | bool | 默认 false；跳过观测绑定校验 |
 
-CLI：`agentdesk click '<element_id>' [--action press]`
+执行前做观测绑定校验（见上节）。CLI：`agentdesk click '<element_id>' [--action press] [--force]`
 
 ## ui_focus
 
-`element_id` 必填。CLI：`agentdesk focus '<element_id>'`
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `element_id` | string | 必填 |
+| `force` | bool | 默认 false；跳过观测绑定校验 |
+
+CLI：`agentdesk focus '<element_id>' [--force]`
 
 ## ui_set_text
 
@@ -98,10 +126,29 @@ CLI：`agentdesk click '<element_id>' [--action press]`
 | `element_id` | string | 必填 |
 | `text` | string | 必填 |
 | `paste_key` | string | 粘贴快捷键，默认 `ctrl+v`；终端用 `ctrl+shift+v` |
+| `force` | bool | 默认 false；跳过观测绑定校验 |
 
 先试 `EditableText.SetTextContents`，失败则聚焦 + 剪贴板粘贴（自动还原原剪贴板）。
 
-CLI：`agentdesk set-text '<element_id>' --text '你好'`
+CLI：`agentdesk set-text '<element_id>' --text '你好' [--force]`
+
+## highlight
+
+在屏幕上叠加醒目矩形框 + 文字标签，用于向用户展示「要看/要点哪里」。不需要权限门。
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `bbox` | object | `{x,y,width,height}`，逻辑屏幕坐标（与 `ui_snapshot` / `windows` 返回的 bbox 一致）；与 `element_id` 二选一 |
+| `element_id` | string | 来自 `ui_snapshot` 的元素 id：实时读取元素当前坐标，并做观测绑定校验 |
+| `text` | string | 标签文字；`element_id` 时缺省为元素名（无名时显示 `[role]`） |
+| `duration_ms` | int | 显示时长，默认 2500，钳制在 500–60000 毫秒，到时自动关闭 |
+| `force` | bool | 默认 false；`element_id` 时跳过观测绑定校验 |
+
+CLI：`agentdesk highlight --element-id '<element_id>' [--text "点这里"] [--duration-ms 3000] [--force]` 或 `agentdesk highlight --x 100 --y 200 --width 300 --height 40 --text "这里"`
+
+返回：`{ok, highlight:{rect:{x,y,width,height}, text?, duration_ms, pid}, note}`。
+
+实现要点：由 `agentdesk-gate --highlight` 全屏透明 layer-shell 覆盖层绘制（框所在显示器，按缩放换算物理像素），鼠标穿透、不抢键盘焦点；标注进程在 `~/.cache/agentdesk/highlights/<pid>.pid` 登记。`screenshot` / `shot` 截图前向标注进程发 SIGUSR1 隐藏、截完发 SIGUSR2 恢复（约 140ms），因此 agentdesk 自己截的图里不会出现标注。
 
 ## key
 
@@ -109,10 +156,13 @@ CLI：`agentdesk set-text '<element_id>' --text '你好'`
 |---|---|---|
 | `keys` | string \| string[] | `"ctrl+v"` 或 `["ctrl+l","enter"]` |
 | `gap_ms` | int | 多步间隔，默认 800（展开弹层后建议 ≥800） |
+| `dry_run` | bool | 默认 false；只做参数校验并返回执行计划，不注入、不弹权限门 |
 
 可用键名：a-z、0-9、标点、enter/esc/tab/space/backspace/delete/insert/home/end/pageup/pagedown/up/down/left/right/f1-f12/ctrl/shift/alt/super/capslock 等。
 
-CLI：`agentdesk key "ctrl+v"` / `agentdesk key ctrl+l enter --gap-ms 800`
+CLI：`agentdesk key "ctrl+v"` / `agentdesk key ctrl+l enter --gap-ms 800` / `agentdesk key "ctrl+v" --dry-run`
+
+dry_run 返回：`{ok:true, dry_run:true, would:{tool:"key", keys, sequences, gap_ms, target_window:{app,title}|null, input_stopped}, note}`。
 
 ## type_text
 
@@ -121,10 +171,13 @@ CLI：`agentdesk key "ctrl+v"` / `agentdesk key ctrl+l enter --gap-ms 800`
 | `text` | string | 必填 |
 | `mode` | string | `auto`（默认）/ `keys` / `paste` |
 | `paste_key` | string | 粘贴快捷键，默认 `ctrl+v` |
+| `dry_run` | bool | 默认 false；只返回将采用的模式、字符数与目标窗口，不注入、不改剪贴板、不弹权限门 |
 
 auto：ASCII 且 ≤40 字符 → 按键（自动临时切 fcitx5 英文键盘）；否则 → 剪贴板粘贴并还原。
 
-CLI：`agentdesk type --text 'hello' [--mode paste]`
+CLI：`agentdesk type --text 'hello' [--mode paste] [--dry-run]`
+
+dry_run 返回：`would:{tool:"type_text", mode, chars, paste_key, target_window, input_stopped}`。
 
 ## mouse
 
@@ -135,8 +188,11 @@ CLI：`agentdesk type --text 'hello' [--mode paste]`
 | `x, y, absolute` | | 绝对移动（COSMIC 不可靠） |
 | `button` | string | `left`（默认）/ `right` / `middle` |
 | `count` | int | 点击次数 |
+| `dry_run` | bool | 默认 false；只校验并返回动作摘要，不注入、不弹权限门 |
 
-CLI：`agentdesk mouse move --dx 100 --dy 0` / `agentdesk mouse click --button left`
+CLI：`agentdesk mouse move --dx 100 --dy 0` / `agentdesk mouse click --button left`（可加 `--dry-run`；负坐标写法如 `--dy -5`、`--x -100` 可直接传）
+
+dry_run 返回：`would:{tool:"mouse", action, ...(dx/dy 或 absolute+x/y 或 button/count), target_window, input_stopped}`。`click` 在 dry_run 下仍会校验 button 名；`move --absolute` 仍要求提供 x/y。
 
 ## clipboard
 

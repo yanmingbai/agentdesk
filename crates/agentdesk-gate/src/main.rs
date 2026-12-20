@@ -40,6 +40,24 @@ struct Args {
     /// 仅打开设置窗口（空闲时调整参数，无请求、无倒计时）
     #[arg(long)]
     settings: bool,
+    /// 屏幕高亮标注模式（内部使用）：透明浮层画矩形框+文字，自动消失
+    #[arg(long)]
+    highlight: bool,
+    /// 高亮矩形（逻辑屏幕坐标，与 ui_snapshot/windows 的 bbox 一致）
+    #[arg(long, allow_hyphen_values = true)]
+    x: Option<i32>,
+    #[arg(long, allow_hyphen_values = true)]
+    y: Option<i32>,
+    #[arg(long)]
+    width: Option<u32>,
+    #[arg(long)]
+    height: Option<u32>,
+    /// 高亮标签文字
+    #[arg(long, default_value = "", allow_hyphen_values = true)]
+    text: String,
+    /// 高亮自动消失时长（毫秒）
+    #[arg(long, default_value_t = 2500)]
+    duration_ms: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +99,8 @@ button.gate-btn.reject { background-color: #c93c37; }
 button.gate-btn.reject:hover { background-color: #e5534b; }
 button.gate-btn.wait { background-color: #3d3d46; }
 button.gate-btn.wait:hover { background-color: #4a4a55; }
+button.gate-btn.stop { background-color: #9a6700; }
+button.gate-btn.stop:hover { background-color: #b47e00; }
 button.gate-gear {
     background: none;
     background-image: none;
@@ -129,6 +149,16 @@ combobox.gate-lang button {
     font-size: 11px;
 }
 combobox.gate-lang button:hover { background-color: #3d3d46; }
+window.hl-window { background-color: transparent; }
+.hl-label {
+    background-color: rgba(18, 19, 24, 0.96);
+    color: #f2f3f7;
+    border: 1px solid rgba(255, 184, 107, 0.85);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
 "#;
 
 fn install_css() {
@@ -188,8 +218,10 @@ struct Texts {
     settings_title: &'static str,
     btn_accept: &'static str,
     btn_reject: &'static str,
+    btn_reject_stop: &'static str,
     btn_wait: &'static str,
     btn_done: &'static str,
+    stop_tooltip: &'static str,
     word_accept: &'static str,
     word_reject: &'static str,
     default_action_label: &'static str,
@@ -207,8 +239,10 @@ const TEXTS_ZH: Texts = Texts {
     settings_title: "agentdesk 设置",
     btn_accept: "接受",
     btn_reject: "拒绝",
+    btn_reject_stop: "拒绝并停止",
     btn_wait: "等待",
     btn_done: "完成",
+    stop_tooltip: "拒绝本次输入并开启全局急停：暂停一切自动化输入，直到运行 agentdesk gate resume",
     word_accept: "同意",
     word_reject: "拒绝",
     default_action_label: "超时默认动作",
@@ -226,8 +260,10 @@ const TEXTS_EN: Texts = Texts {
     settings_title: "agentdesk settings",
     btn_accept: "Accept",
     btn_reject: "Reject",
+    btn_reject_stop: "Reject & Stop",
     btn_wait: "Wait",
     btn_done: "Done",
+    stop_tooltip: "Reject this request and turn on the global emergency stop: pause all automation input until `agentdesk gate resume`",
     word_accept: "accept",
     word_reject: "reject",
     default_action_label: "Default on timeout",
@@ -299,6 +335,9 @@ fn refresh_chips(accept: &gtk::Button, reject: &gtk::Button, d: Decision) {
 
 fn main() {
     let args = Args::parse();
+    if args.highlight {
+        highlight_main(&args);
+    }
     let settings_only = args.settings;
     if !settings_only && args.action.is_none() {
         eprintln!("agentdesk-gate: 缺少 --action（空闲时调整参数请用 --settings）");
@@ -502,15 +541,18 @@ fn main() {
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let accept_btn = gtk::Button::with_label(texts(l0).btn_accept);
     let reject_btn = gtk::Button::with_label(texts(l0).btn_reject);
+    let stop_btn = gtk::Button::with_label(texts(l0).btn_reject_stop);
     let wait_btn = gtk::Button::with_label(texts(l0).btn_wait);
     for (b, cls) in [
         (&accept_btn, "accept"),
         (&reject_btn, "reject"),
+        (&stop_btn, "stop"),
         (&wait_btn, "wait"),
     ] {
         b.style_context().add_class("gate-btn");
         b.style_context().add_class(cls);
     }
+    stop_btn.set_tooltip_text(Some(texts(l0).stop_tooltip));
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     buttons.pack_start(&spacer, true, true, 0);
     let done_btn_opt = if settings_only {
@@ -525,6 +567,7 @@ fn main() {
         buttons.pack_end(&reject_btn, false, false, 0);
         buttons.pack_end(&accept_btn, false, false, 0);
         buttons.pack_end(&wait_btn, false, false, 0);
+        buttons.pack_start(&stop_btn, false, false, 0);
         None
     };
 
@@ -630,6 +673,13 @@ fn main() {
     accept_btn.connect_clicked(move |_| finish_a(Decision::Accept));
     let finish_r = finish.clone();
     reject_btn.connect_clicked(move |_| finish_r(Decision::Reject));
+    let finish_s = finish.clone();
+    stop_btn.connect_clicked(move |_| {
+        if let Err(e) = gate::stop_input("gate: 用户点击「拒绝并停止」") {
+            eprintln!("agentdesk-gate: 写入急停标志失败: {e}");
+        }
+        finish_s(Decision::Reject);
+    });
 
     let waited = Rc::new(Cell::new(false));
     {
@@ -674,6 +724,7 @@ fn main() {
         let count_c = count.clone();
         let accept_b = accept_btn.clone();
         let reject_b = reject_btn.clone();
+        let stop_b = stop_btn.clone();
         let wait_b = wait_btn.clone();
         let done_b = done_btn_opt.clone();
         let def_label_c = def_label.clone();
@@ -699,6 +750,8 @@ fn main() {
             });
             accept_b.set_label(t.btn_accept);
             reject_b.set_label(t.btn_reject);
+            stop_b.set_label(t.btn_reject_stop);
+            stop_b.set_tooltip_text(Some(t.stop_tooltip));
             wait_b.set_label(t.btn_wait);
             if let Some(b) = &done_b {
                 b.set_label(t.btn_done);
@@ -827,6 +880,12 @@ fn main() {
         let deadline_c = deadline.clone();
         let lang_c = lang.clone();
         gtk::glib::timeout_add_seconds_local(1, move || {
+            // 外部（CLI / MCP / 其它弹窗）开启全局急停时，本弹窗立即按拒绝关闭
+            if gate::is_input_stopped() {
+                decision_c.set(Some(Decision::Reject));
+                window_c.close();
+                return gtk::glib::ControlFlow::Break;
+            }
             let remaining = deadline_c.get().saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 decision_c.set(Some(default_c.get()));
@@ -862,4 +921,228 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+// ---- 高亮标注模式 ----
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static HL_HIDE_REQ: AtomicBool = AtomicBool::new(false);
+static HL_SHOW_REQ: AtomicBool = AtomicBool::new(false);
+static HL_QUIT_REQ: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn hl_on_hide(_: libc::c_int) {
+    HL_HIDE_REQ.store(true, Ordering::Relaxed);
+}
+
+extern "C" fn hl_on_show(_: libc::c_int) {
+    HL_SHOW_REQ.store(true, Ordering::Relaxed);
+}
+
+extern "C" fn hl_on_quit(_: libc::c_int) {
+    HL_QUIT_REQ.store(true, Ordering::Relaxed);
+}
+
+fn draw_highlight_box(cr: &gtk::cairo::Context, bx: f64, by: f64, w: f64, h: f64) {
+    let inset = 1.5_f64;
+    let x = bx + inset;
+    let y = by + inset;
+    let rw = (w - inset * 2.0).max(1.0);
+    let rh = (h - inset * 2.0).max(1.0);
+    let radius = 6.0_f64.min(rw / 2.0).min(rh / 2.0);
+    let pi = std::f64::consts::PI;
+    cr.new_sub_path();
+    cr.arc(x + rw - radius, y + radius, radius, -pi / 2.0, 0.0);
+    cr.arc(x + rw - radius, y + rh - radius, radius, 0.0, pi / 2.0);
+    cr.arc(x + radius, y + rh - radius, radius, pi / 2.0, pi);
+    cr.arc(x + radius, y + radius, radius, pi, pi * 1.5);
+    cr.close_path();
+    cr.set_source_rgba(1.0, 0.72, 0.42, 0.12);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 0.72, 0.42, 0.95);
+    cr.set_line_width(2.5);
+    let _ = cr.stroke();
+}
+
+fn highlight_main(args: &Args) -> ! {
+    let (Some(x), Some(y), Some(width), Some(height)) = (args.x, args.y, args.width, args.height)
+    else {
+        eprintln!("agentdesk-gate: highlight 需要 --x --y --width --height");
+        std::process::exit(3);
+    };
+    if width == 0 || height == 0 {
+        eprintln!("agentdesk-gate: highlight 宽高必须大于 0");
+        std::process::exit(3);
+    }
+    if gtk::init().is_err() {
+        eprintln!("agentdesk-gate: GTK 初始化失败（没有可用的图形会话？）");
+        std::process::exit(3);
+    }
+    install_css();
+
+    let rect_w = width as i32;
+    let rect_h = height as i32;
+    let cx = x + rect_w / 2;
+    let cy = y + rect_h / 2;
+    let display = gtk::gdk::Display::default();
+    // 目标显示器：bbox 中心（退化到左上角）所在的显示器，否则主显示器
+    let monitor = display.as_ref().and_then(|d| {
+        d.monitor_at_point(cx, cy)
+            .or_else(|| d.monitor_at_point(x, y))
+            .or_else(|| d.primary_monitor())
+            .or_else(|| d.monitor(0))
+    });
+    let (mon_x, mon_y, mon_w, mon_h) = monitor
+        .as_ref()
+        .map(|m| {
+            let g = m.geometry();
+            (g.x(), g.y(), g.width().max(1), g.height().max(1))
+        })
+        .unwrap_or((0, 0, 1920, 1080));
+    let local_x = x - mon_x;
+    let local_y = y - mon_y;
+
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.style_context().add_class("hl-window");
+    window.set_title("agentdesk-highlight");
+    window.set_decorated(false);
+    window.set_resizable(false);
+    window.set_skip_taskbar_hint(true);
+    window.set_skip_pager_hint(true);
+    window.set_accept_focus(false);
+    window.set_app_paintable(true);
+    if let Some(screen) = gtk::gdk::Screen::default() {
+        window.set_visual(screen.rgba_visual().as_ref());
+    }
+
+    let label_text = args.text.trim();
+    let has_label = !label_text.is_empty();
+    let label = gtk::Label::new(Some(label_text));
+    label.style_context().add_class("hl-label");
+    label.set_line_wrap(true);
+    label.set_max_width_chars(40);
+    label.set_xalign(0.0);
+    let (lw, lh) = if has_label {
+        let (w, h) = label.size_request();
+        let (w, h) = if w > 1 && h > 1 {
+            (w, h)
+        } else {
+            let est_w = label_text
+                .chars()
+                .map(|c| if c.is_ascii() { 7 } else { 14 })
+                .sum::<i32>()
+                .clamp(40, 320);
+            (est_w + 24, 26)
+        };
+        // GtkFixed 只按最小宽度分配子控件；显式设尺寸，避免换行标签被压成一字一列
+        label.set_size_request(w, h);
+        (w, h)
+    } else {
+        (0, 0)
+    };
+    let gap = 6;
+    let label_block = if has_label { lh + gap } else { 0 };
+    // 表面覆盖整个目标显示器（局部坐标绘制），避免面板/停靠栏的 exclusive zone 干扰定位
+    let box_x = local_x;
+    let box_y = local_y;
+    // 标签默认在框上方；贴近屏幕顶部时放到框下方；横向/纵向夹在显示器范围内
+    let label_above = !has_label || local_y >= label_block + 4;
+    let label_x = local_x.clamp(0, (mon_w - lw).max(0));
+    let mut label_y = if label_above {
+        (local_y - lh - gap).max(0)
+    } else {
+        local_y + rect_h + gap
+    };
+    if label_y + lh > mon_h {
+        label_y = (mon_h - lh).max(0);
+    }
+
+    let layered = is_supported();
+    if layered {
+        window.init_layer_shell();
+        window.set_namespace("agentdesk-highlight");
+        window.set_layer(Layer::Overlay);
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            window.set_anchor(edge, true);
+        }
+        // exclusive_zone = -1：不被面板/停靠栏的保留区推移，铺满整个显示器输出
+        window.set_exclusive_zone(-1);
+        window.set_keyboard_mode(KeyboardMode::None);
+        if let Some(m) = monitor.as_ref() {
+            window.set_monitor(m);
+        }
+    } else {
+        eprintln!("agentdesk-gate: 不支持 layer-shell，高亮降级为普通窗口");
+        window.set_keep_above(true);
+        window.move_(mon_x, mon_y);
+    }
+    window.set_default_size(mon_w, mon_h);
+
+    let fixed = gtk::Fixed::new();
+    let area = gtk::DrawingArea::new();
+    area.set_size_request(mon_w, mon_h);
+    let (bx, by, dw, dh) = (box_x as f64, box_y as f64, rect_w as f64, rect_h as f64);
+    area.connect_draw(move |_, cr| {
+        draw_highlight_box(cr, bx, by, dw, dh);
+        Propagation::Stop
+    });
+    fixed.put(&area, 0, 0);
+    if has_label {
+        fixed.put(&label, label_x, label_y);
+    }
+    window.add(&fixed);
+
+    // 鼠标穿透：输入区域设为空；键盘不抢占（KeyboardMode::None / 不接受焦点）
+    window.show_all();
+    window.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
+
+    let pid_file = agentdesk_core::highlight::register_pid();
+    window.connect_destroy(move |_| {
+        if let Some(p) = &pid_file {
+            agentdesk_core::highlight::unregister_pid(p);
+        }
+        gtk::main_quit();
+    });
+
+    // 截图协同信号：仅写原子标志，由主循环轮询（信号处理函数需异步信号安全）
+    // SAFETY: 处理函数只做原子写；注册的是合法的 C 函数指针
+    unsafe {
+        libc::signal(
+            agentdesk_core::highlight::SIG_HIDE,
+            hl_on_hide as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            agentdesk_core::highlight::SIG_SHOW,
+            hl_on_show as *const () as libc::sighandler_t,
+        );
+        libc::signal(libc::SIGTERM, hl_on_quit as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, hl_on_quit as *const () as libc::sighandler_t);
+    }
+    let w_poll = window.clone();
+    gtk::glib::timeout_add_local(Duration::from_millis(30), move || {
+        if HL_QUIT_REQ.swap(false, Ordering::Relaxed) {
+            w_poll.close();
+            return gtk::glib::ControlFlow::Break;
+        }
+        if HL_HIDE_REQ.swap(false, Ordering::Relaxed) {
+            w_poll.hide();
+        }
+        if HL_SHOW_REQ.swap(false, Ordering::Relaxed) {
+            w_poll.show_all();
+        }
+        gtk::glib::ControlFlow::Continue
+    });
+
+    let duration = Duration::from_millis(args.duration_ms.clamp(
+        agentdesk_core::highlight::MIN_DURATION_MS,
+        agentdesk_core::highlight::MAX_DURATION_MS,
+    ));
+    let w_timeout = window.clone();
+    gtk::glib::timeout_add_local(duration, move || {
+        w_timeout.close();
+        gtk::glib::ControlFlow::Break
+    });
+
+    gtk::main();
+    std::process::exit(0);
 }

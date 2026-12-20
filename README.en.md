@@ -18,7 +18,10 @@ Shipped as **MCP server + CLI + agent skill docs**. Any MCP-capable agent (Qoder
 ## Highlights
 
 - **Accessibility first**: locate widgets by text in the AT-SPI tree and invoke their actions directly — no screenshots, no coordinates, no pixel gambling.
-- **Input permission gate**: a top-anchored prompt (Accept / Reject / Wait) appears before any keyboard/mouse injection; on timeout the configured default applies. Agents can't act while you work.
+- **Input permission gate**: a top-anchored prompt (Accept / Reject / Wait / Reject & Stop) appears before any keyboard/mouse injection; on timeout the configured default applies. Agents can't act while you work.
+- **Observation binding**: `ui_click` / `ui_focus` / `ui_set_text` re-check the target widget's live name and role before acting; if the UI changed, they refuse and ask for a fresh snapshot instead of clicking the wrong thing.
+- **See what happens**: `highlight` draws an orange box + text label over the widget about to be acted on (click-through, auto-dismiss); `dry_run` previews parameters and the target window without injecting anything.
+- **Emergency stop**: `agentdesk gate stop` (or MCP `session_stop`, or "Reject & Stop" in the prompt) freezes all injection and UI actions until `gate resume` / `session_resume`.
 - **Wait without interruption**: Wait collapses the prompt into a draggable floating pill with the countdown still running; a gear panel changes the default action, wait time and UI language on the fly.
 - **Bilingual UI**: the prompt and settings panel speak Chinese / English, switchable from a dropdown.
 - **One integration, many agents**: the same capabilities ship as MCP tools, CLI commands and an agent skill.
@@ -34,26 +37,37 @@ GUI automation for agents is painful today:
 
 agentdesk's approach: **use the accessibility (AT-SPI) UI tree as the primary path** — locate widgets by text and invoke their actions directly, no screenshots, no coordinates. Screenshots and raw input injection are fallbacks only, and all injection passes through the permission gate first.
 
-## Tools (12)
+## Tools (15)
 
 | Tool | Purpose |
 |---|---|
 | `doctor` | Environment self-check (screenshot / ydotoold / AT-SPI / clipboard / monitors); `fix` enables accessibility |
-| `screenshot` | Full screen / one monitor / a window, with crop and JPEG compression |
+| `screenshot` | Full screen / one monitor / a window, with crop and JPEG compression; hides `highlight` overlays while capturing |
 | `windows` | List apps and top-level windows (title, bbox, focus) |
 | `ui_snapshot` | Accessibility tree: text, role, bbox, actions; filter by text |
-| `ui_click` | Invoke an element's accessibility action (click/press/activate…) |
-| `ui_set_text` | Write text into an input (EditableText first, paste fallback) |
-| `ui_focus` | Move focus to an element |
-| `key` | Key combos via kernel-level uinput (reliable on Wayland) |
-| `type_text` | Text input: short ASCII via keys, CJK via clipboard-paste with restore |
-| `mouse` | Mouse move/click (best effort; warns that coordinate clicks are unreliable) |
+| `ui_click` | Invoke an element's accessibility action (click/press/activate…); observation-checked first |
+| `ui_set_text` | Write text into an input (EditableText first, paste fallback); observation-checked first |
+| `ui_focus` | Move focus to an element; observation-checked first |
+| `key` | Key combos via kernel-level uinput (reliable on Wayland); supports `dry_run` preview |
+| `type_text` | Text input: short ASCII via keys, CJK via clipboard-paste with restore; supports `dry_run` |
+| `mouse` | Mouse move/click (best effort; warns that coordinate clicks are unreliable); supports `dry_run` |
 | `clipboard` | Read/write clipboard |
 | `wait_for` | Poll until text or a window appears |
+| `highlight` | On-screen highlight: orange rounded box + text label, positioned by `bbox` or `element_id`, auto-dismiss |
+| `session_stop` | Emergency stop: freeze all input injection and UI actions until `session_resume` |
+| `session_resume` | Lift the emergency stop |
+
+Observation binding: `ui_click` / `ui_focus` / `ui_set_text` first read the target's live name and role; if they differ from the snapshot (or the node is gone) the call is refused with a hint to re-run `ui_snapshot`. Pass `force: true` when the element's name is inherently dynamic.
 
 ### Input permission gate
 
-`key`, `type_text` and `mouse` ask the user before executing: a top-anchored, always-on-top prompt (wlr-layer-shell, does not steal keyboard focus) offers **Accept / Reject / Wait**. Wait collapses it into a draggable floating pill while the countdown continues; on timeout the configured default (reject by default) applies. This keeps agents from touching your keyboard/mouse while you work.
+`key`, `type_text` and `mouse` ask the user before executing: a top-anchored, always-on-top prompt (wlr-layer-shell, does not steal keyboard focus) offers **Accept / Reject / Wait / Reject & Stop**. Wait collapses it into a draggable floating pill while the countdown continues; on timeout the configured default (reject by default) applies. This keeps agents from touching your keyboard/mouse while you work.
+
+**Emergency stop**: `agentdesk gate stop` (or MCP `session_stop`) writes a stop flag; all input injection, accessibility UI actions and pending/running prompts are then rejected until `agentdesk gate resume` (or `session_resume`). The prompt's "Reject & Stop" button rejects the current request and sets the stop flag; a prompt whose countdown sees an external stop closes as rejected automatically.
+
+**Highlight**: `highlight` draws an orange box and text label over a target (`bbox` in logical coordinates or `element_id`, optional `text` and `duration_ms`, default 2.5s auto-dismiss) on a full-screen transparent overlay — click-through, no keyboard focus grab, no permission gate. `screenshot` hides it while capturing and restores it afterwards.
+
+**Preview**: `key` / `type_text` / `mouse` accept `dry_run: true` (CLI `--dry-run`) to validate parameters and return the execution plan (key sequences, input mode and char count, mouse action, target window, stop state) without injecting, prompting or touching the clipboard.
 
 The **gear** in the top-left corner expands a settings panel: switch the timeout default action (accept/reject), adjust the wait time in 5-second steps, and pick the UI language (中文 / English). Changes are saved immediately and re-arm the running countdown, no manual config editing needed.
 
@@ -129,6 +143,8 @@ agentdesk snapshot --app chrome --query Login
 agentdesk click 's1712345678-1234:0/2/1'
 agentdesk set-text 's1712345678-1234:0/2/1' --text hello
 agentdesk wait --text Welcome
+agentdesk highlight --element-id 's1712345678-1234:0/2/1' --text "click here next"
+agentdesk gate stop      # emergency stop; agentdesk gate resume to lift
 ```
 
 ## Architecture
@@ -143,12 +159,13 @@ flowchart LR
     D --> F[cosmic-screenshot<br/>capture and stitching]
     D --> G[ydotool · wl-clipboard<br/>keys, mouse, clipboard]
     D -.ask before injecting.-> H[agentdesk-gate<br/>permission prompt]
+    D -.screen highlight.-> H
 ```
 
 - `agentdesk-core`: capability layer — AT-SPI client, screenshot stitching, input injection and snapshot storage in one place.
 - `agentdesk-mcp`: stdio MCP server with a minimal JSON-RPC implementation; stdout carries protocol frames only.
 - `agentdesk-cli`: one command per tool, plus `doctor`, `config` and other operator commands.
-- `agentdesk-gate`: the permission prompt (GTK3 + wlr-layer-shell) as a separate process; exit codes 0 accept / 2 reject / anything else treated as reject (fail-closed).
+- `agentdesk-gate`: permission prompt + highlight overlay (GTK3 + wlr-layer-shell) as a separate process; exit codes 0 accept / 2 reject / anything else treated as reject (fail-closed).
 
 ## Compatibility & known limitations
 
@@ -157,6 +174,8 @@ flowchart LR
 - Multi-monitor screenshots are coordinate-stitched; use `target:"window:<title substring>"` for window shots. Scaled displays may skew bboxes.
 - Snapshot element ids expire after 10 minutes.
 - Dragging the permission pill is manual-only (synthetic input cannot press-drag-release).
+- `highlight` takes logical screen coordinates (same as `ui_snapshot` / `windows` bboxes), scaled to physical pixels per monitor, and draws on the monitor containing the box. Click-through relies on compositor support for input shapes; implemented via the protocol on COSMIC, not verified by automated click-through tests.
+- The emergency stop flag lives at `~/.cache/agentdesk/input-stopped` (override with `AGENTDESK_STOP_FLAG`); if a stale flag blocks everything, run `agentdesk gate resume`.
 
 ## Development
 

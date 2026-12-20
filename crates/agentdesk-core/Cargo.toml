@@ -16,3 +16,4 @@ zbus.workspace = true
 image.workspace = true
 toml.workspace = true
 fs2.workspace = true
+libc.workspace = true

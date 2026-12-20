@@ -26,6 +26,7 @@ dependencies = [
  "anyhow",
  "fs2",
  "image",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
@@ -41,6 +42,7 @@ dependencies = [
  "clap",
  "gtk",
  "gtk-layer-shell",
+ "libc",
 ]
 
 [[package]]

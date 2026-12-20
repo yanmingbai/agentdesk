@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use agentdesk_core::a11y::{A11yClient, SnapshotOpts, WaitFound, WaitOpts};
-use agentdesk_core::capture::{self, ShotRequest};
-use agentdesk_core::{clipboard, doctor, input, store};
+use agentdesk_core::capture::{self, Rect, ShotRequest};
+use agentdesk_core::{clipboard, doctor, gate, highlight, input, store};
 use anyhow::{Result, anyhow, bail};
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -190,8 +190,11 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
         }
         "ui_click" => {
             let element_id = require_str(args, "element_id")?;
+            gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
             let c = A11yClient::connect().await?;
+            let force = get_bool(args, "force").unwrap_or(false);
+            c.check_observation(&entry, force).await?;
             let action = get_str(args, "action");
             let performed = c.element_action(&entry, action.as_deref()).await?;
             Ok(ToolOutput::json(json!({
@@ -202,8 +205,11 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
         }
         "ui_focus" => {
             let element_id = require_str(args, "element_id")?;
+            gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
             let c = A11yClient::connect().await?;
+            let force = get_bool(args, "force").unwrap_or(false);
+            c.check_observation(&entry, force).await?;
             let ok = c.element_focus(&entry).await?;
             Ok(ToolOutput::json(json!({
                 "ok": ok,
@@ -213,8 +219,11 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
         "ui_set_text" => {
             let element_id = require_str(args, "element_id")?;
             let text = require_str(args, "text")?;
+            gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
             let c = A11yClient::connect().await?;
+            let force = get_bool(args, "force").unwrap_or(false);
+            c.check_observation(&entry, force).await?;
             if c.element_set_text(&entry, &text).await.unwrap_or(false) {
                 return Ok(ToolOutput::json(json!({
                     "ok": true, "via": "a11y",
@@ -237,6 +246,17 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 .ok_or_else(|| anyhow!("缺少 keys 参数"))?;
             let combos = parse_keys(&keys_val)?;
             let gap = get_u64(args, "gap_ms").unwrap_or(800);
+            if get_bool(args, "dry_run").unwrap_or(false) {
+                let plan = input::plan_keys(&combos, gap)?;
+                return Ok(dry_run_output(json!({
+                    "tool": "key",
+                    "keys": plan.combos,
+                    "sequences": plan.sequences,
+                    "gap_ms": plan.gap_ms,
+                    "input_stopped": agentdesk_core::gate::is_input_stopped(),
+                }))
+                .await);
+            }
             let sent = input::send_sequence(&combos, gap).await?;
             Ok(ToolOutput::json(
                 json!({"ok": true, "sent": combos, "sequences": sent}),
@@ -246,11 +266,23 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
             let text = require_str(args, "text")?;
             let mode = get_str(args, "mode").unwrap_or_else(|| "auto".into());
             let paste_key = get_str(args, "paste_key");
+            if get_bool(args, "dry_run").unwrap_or(false) {
+                let plan = input::plan_type(&text, &mode, paste_key.as_deref())?;
+                return Ok(dry_run_output(json!({
+                    "tool": "type_text",
+                    "mode": plan.mode,
+                    "chars": plan.chars,
+                    "paste_key": plan.paste_key,
+                    "input_stopped": agentdesk_core::gate::is_input_stopped(),
+                }))
+                .await);
+            }
             let outcome = input::type_text(&text, &mode, paste_key.as_deref()).await?;
             Ok(ToolOutput::json(serde_json::to_value(&outcome)?))
         }
         "mouse" => {
             let action = get_str(args, "action").unwrap_or_else(|| "move".into());
+            let dry = get_bool(args, "dry_run").unwrap_or(false);
             match action.as_str() {
                 "move" => {
                     if get_bool(args, "absolute").unwrap_or(false) {
@@ -258,10 +290,24 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                             get_i32(args, "x").ok_or_else(|| anyhow!("absolute 移动需要 x/y"))?;
                         let y =
                             get_i32(args, "y").ok_or_else(|| anyhow!("absolute 移动需要 x/y"))?;
+                        if dry {
+                            return Ok(dry_run_output(json!({
+                                "tool": "mouse", "action": "move", "absolute": true, "x": x, "y": y,
+                                "input_stopped": agentdesk_core::gate::is_input_stopped(),
+                            }))
+                            .await);
+                        }
                         input::mouse_move_abs(x, y).await?;
                     } else {
                         let dx = get_i32(args, "dx").unwrap_or(0);
                         let dy = get_i32(args, "dy").unwrap_or(0);
+                        if dry {
+                            return Ok(dry_run_output(json!({
+                                "tool": "mouse", "action": "move", "absolute": false, "dx": dx, "dy": dy,
+                                "input_stopped": agentdesk_core::gate::is_input_stopped(),
+                            }))
+                            .await);
+                        }
                         input::mouse_move_rel(dx, dy).await?;
                     }
                     Ok(ToolOutput::json(json!({
@@ -272,6 +318,19 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 "click" => {
                     let button = get_str(args, "button").unwrap_or_else(|| "left".into());
                     let count = get_u64(args, "count").unwrap_or(1) as u32;
+                    if dry {
+                        let norm = if button.is_empty() {
+                            "left"
+                        } else {
+                            button.as_str()
+                        };
+                        input::mouse_button_code(norm)?;
+                        return Ok(dry_run_output(json!({
+                            "tool": "mouse", "action": "click", "button": norm, "count": count.max(1),
+                            "input_stopped": agentdesk_core::gate::is_input_stopped(),
+                        }))
+                        .await);
+                    }
                     input::mouse_click(&button, count).await?;
                     Ok(ToolOutput::json(json!({
                         "ok": true,
@@ -316,6 +375,42 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 "result": found
             })))
         }
+        "highlight" => {
+            let duration_ms =
+                get_u64(args, "duration_ms").unwrap_or(highlight::DEFAULT_DURATION_MS);
+            let text = get_str(args, "text");
+            let force = get_bool(args, "force").unwrap_or(false);
+            let shown = if let Some(element_id) = get_str(args, "element_id") {
+                let entry = store::resolve_element(&element_id)?;
+                highlight::show_for_element(&entry, force, text.as_deref(), duration_ms).await?
+            } else if let Some(rect) = parse_bbox(args)? {
+                highlight::show(rect, text.as_deref(), duration_ms).await?
+            } else {
+                bail!("highlight 需要 bbox {{x,y,width,height}} 或 element_id");
+            };
+            Ok(ToolOutput::json(json!({
+                "ok": true,
+                "highlight": serde_json::to_value(&shown)?,
+                "note": "标注显示期间 agentdesk 自己的 screenshot 会自动隐藏它、截完恢复；duration_ms 后自动关闭"
+            })))
+        }
+        "session_stop" => {
+            let path = gate::stop_input("mcp: session_stop")?;
+            Ok(ToolOutput::json(json!({
+                "ok": true,
+                "stopped": true,
+                "path": path,
+                "note": "已开启全局急停：之后所有输入注入与 UI 动作都会被拒绝，直到调用 session_resume（或 CLI: agentdesk gate resume）"
+            })))
+        }
+        "session_resume" => {
+            let was_stopped = gate::resume_input()?;
+            Ok(ToolOutput::json(json!({
+                "ok": true,
+                "stopped": false,
+                "was_stopped": was_stopped
+            })))
+        }
         other => bail!("未知工具: {other}"),
     }
 }
@@ -348,6 +443,65 @@ async fn tool_screenshot(args: &Value) -> Result<ToolOutput> {
 
 fn require_str(args: &Value, key: &str) -> Result<String> {
     get_str(args, key).ok_or_else(|| anyhow!("缺少参数 {key}"))
+}
+
+fn parse_bbox(args: &Value) -> Result<Option<Rect>> {
+    let Some(b) = args.get("bbox").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let x = b
+        .get("x")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| anyhow!("bbox.x 缺失或不是整数"))?;
+    let y = b
+        .get("y")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| anyhow!("bbox.y 缺失或不是整数"))?;
+    let width = b
+        .get("width")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| anyhow!("bbox.width 缺失或不是非负整数"))?;
+    let height = b
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| anyhow!("bbox.height 缺失或不是非负整数"))?;
+    if width == 0 || height == 0 {
+        bail!("bbox 的 width/height 必须大于 0");
+    }
+    Ok(Some(Rect {
+        x: i32::try_from(x).map_err(|_| anyhow!("bbox.x 超出范围"))?,
+        y: i32::try_from(y).map_err(|_| anyhow!("bbox.y 超出范围"))?,
+        width: u32::try_from(width).map_err(|_| anyhow!("bbox.width 超出范围"))?,
+        height: u32::try_from(height).map_err(|_| anyhow!("bbox.height 超出范围"))?,
+    }))
+}
+
+const DRY_RUN_NOTE: &str = "dry_run：未注入任何事件，未弹权限门";
+
+async fn dry_run_target() -> Value {
+    match tokio::time::timeout(
+        std::time::Duration::from_millis(800),
+        agentdesk_core::a11y::focused_window(),
+    )
+    .await
+    .ok()
+    .flatten()
+    {
+        Some((app, title)) => json!({"app": app, "title": title}),
+        None => Value::Null,
+    }
+}
+
+async fn dry_run_output(mut would: Value) -> ToolOutput {
+    if let Some(obj) = would.as_object_mut() {
+        obj.insert("target_window".into(), dry_run_target().await);
+    }
+    ToolOutput::json(json!({
+        "ok": true,
+        "dry_run": true,
+        "would": would,
+        "note": DRY_RUN_NOTE
+    }))
 }
 
 fn parse_keys(v: &Value) -> Result<Vec<String>> {
@@ -402,52 +556,60 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "ui_click",
-            "description": "对 ui_snapshot 返回的元素执行动作（默认 click/press/activate 优先）。不依赖鼠标坐标，Wayland 下最可靠。",
+            "description": "对 ui_snapshot 返回的元素执行动作（默认 click/press/activate 优先）。不依赖鼠标坐标，Wayland 下最可靠。执行前会做观测绑定校验：元素当前的名称/角色与快照不一致则拒绝，需重新 ui_snapshot。",
             "inputSchema": {"type":"object","properties":{
                 "element_id":{"type":"string","description":"如 s1712345678-1234:0/1/2"},
-                "action":{"type":"string","description":"指定动作名；缺省按 click/press/activate 顺序选择"}
+                "action":{"type":"string","description":"指定动作名；缺省按 click/press/activate 顺序选择"},
+                "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验（元素名称本身动态变化时用）"}
             },"required":["element_id"]}
         }),
         json!({
             "name": "ui_set_text",
-            "description": "向输入控件写文本：优先无障碍 EditableText.SetTextContents，失败自动回退为聚焦+剪贴板粘贴（支持中文）。",
+            "description": "向输入控件写文本：优先无障碍 EditableText.SetTextContents，失败自动回退为聚焦+剪贴板粘贴（支持中文）。执行前会做观测绑定校验，不一致则拒绝并提示重新 ui_snapshot。",
             "inputSchema": {"type":"object","properties":{
                 "element_id":{"type":"string"},
                 "text":{"type":"string"},
-                "paste_key":{"type":"string","description":"粘贴快捷键，终端窗口用 ctrl+shift+v，默认 ctrl+v"}
+                "paste_key":{"type":"string","description":"粘贴快捷键，终端窗口用 ctrl+shift+v，默认 ctrl+v"},
+                "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验"}
             },"required":["element_id","text"]}
         }),
         json!({
             "name": "ui_focus",
-            "description": "把焦点移到指定元素（Component.GrabFocus）。",
-            "inputSchema": {"type":"object","properties":{"element_id":{"type":"string"}},"required":["element_id"]}
+            "description": "把焦点移到指定元素（Component.GrabFocus）。执行前会做观测绑定校验，不一致则拒绝并提示重新 ui_snapshot。",
+            "inputSchema": {"type":"object","properties":{
+                "element_id":{"type":"string"},
+                "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验"}
+            },"required":["element_id"]}
         }),
         json!({
             "name": "key",
-            "description": "发送键盘组合键（uinput 内核级，Wayland 可靠）：keys 可为单个 \"ctrl+v\" 或数组 [\"ctrl+l\",\"enter\"]，gap_ms 为步骤间隔（展开弹层后建议 ≥800ms）。",
+            "description": "发送键盘组合键（uinput 内核级，Wayland 可靠）：keys 可为单个 \"ctrl+v\" 或数组 [\"ctrl+l\",\"enter\"]，gap_ms 为步骤间隔（展开弹层后建议 ≥800ms）。dry_run=true 时只校验并返回将发送的按键与目标窗口，不注入、不弹权限门。",
             "inputSchema": {"type":"object","properties":{
                 "keys":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
-                "gap_ms":{"type":"integer","default":800}
+                "gap_ms":{"type":"integer","default":800},
+                "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不弹权限门"}
             },"required":["keys"]}
         }),
         json!({
             "name": "type_text",
-            "description": "输入文本 keyboard type：mode=auto 时短 ASCII 走按键、其余（含中文）走剪贴板+粘贴并自动还原剪贴板；可直接用 keys 模式强制按键。",
+            "description": "输入文本 keyboard type：mode=auto 时短 ASCII 走按键、其余（含中文）走剪贴板+粘贴并自动还原剪贴板；可直接用 keys 模式强制按键。dry_run=true 时只返回将采用的模式、字符数与目标窗口，不注入、不改剪贴板、不弹权限门。",
             "inputSchema": {"type":"object","properties":{
                 "text":{"type":"string"},
                 "mode":{"type":"string","enum":["auto","keys","paste"],"default":"auto"},
-                "paste_key":{"type":"string","default":"ctrl+v"}
+                "paste_key":{"type":"string","default":"ctrl+v"},
+                "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不改剪贴板、不弹权限门"}
             },"required":["text"]}
         }),
         json!({
             "name": "mouse",
-            "description": "鼠标注入（尽力而为）：action=move（相对 dx/dy 或 absolute+x/y）| click（button=left/right/middle，count 次数）。COSMIC 下注入常对 libcosmic 应用无效，优先用 ui_click。",
+            "description": "鼠标注入（尽力而为）：action=move（相对 dx/dy 或 absolute+x/y）| click（button=left/right/middle，count 次数）。COSMIC 下注入常对 libcosmic 应用无效，优先用 ui_click。dry_run=true 时只校验并返回动作摘要，不注入、不弹权限门。",
             "inputSchema": {"type":"object","properties":{
                 "action":{"type":"string","enum":["move","click"],"default":"move"},
                 "dx":{"type":"integer"},"dy":{"type":"integer"},
                 "x":{"type":"integer"},"y":{"type":"integer"},"absolute":{"type":"boolean","default":false},
                 "button":{"type":"string","default":"left"},
-                "count":{"type":"integer","default":1}
+                "count":{"type":"integer","default":1},
+                "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不弹权限门"}
             }}
         }),
         json!({
@@ -467,6 +629,27 @@ fn tool_defs() -> Vec<Value> {
                 "timeout_ms":{"type":"integer","default":15000},
                 "interval_ms":{"type":"integer","default":500}
             }}
+        }),
+        json!({
+            "name": "highlight",
+            "description": "屏幕高亮标注：在指定位置叠加醒目矩形框+文字标签（透明浮层，鼠标穿透、不抢键盘焦点），用来向用户展示「即将操作哪里」。定位用 bbox {x,y,width,height}（逻辑屏幕坐标，与 ui_snapshot/windows 返回的 bbox 一致）或 element_id（实时读取元素坐标并做观测绑定校验；标签缺省显示元素名）。duration_ms 后自动消失（默认 2500）。不需要输入权限门；agentdesk 自己的 screenshot 截图时会自动隐藏标注、截完恢复。",
+            "inputSchema": {"type":"object","properties":{
+                "bbox":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["x","y","width","height"]},
+                "element_id":{"type":"string","description":"来自 ui_snapshot 的元素 id；与 bbox 二选一"},
+                "text":{"type":"string","description":"标签文字；element_id 时缺省为元素名"},
+                "duration_ms":{"type":"integer","default":2500,"description":"显示时长（毫秒，钳制在 500–60000）"},
+                "force":{"type":"boolean","default":false,"description":"element_id 时跳过观测绑定校验"}
+            }}
+        }),
+        json!({
+            "name": "session_stop",
+            "description": "全局急停：写入停止标志，之后 key / type_text / mouse / ui_click / ui_focus / ui_set_text 与粘贴回退全部被拒绝（包括正在排队的权限门请求），直到 session_resume。用户要求停下或你发现操作偏离目标时立即调用。",
+            "inputSchema": {"type":"object","properties":{}}
+        }),
+        json!({
+            "name": "session_resume",
+            "description": "解除全局急停：删除停止标志，恢复正常输入权限门流程。",
+            "inputSchema": {"type":"object","properties":{}}
         }),
     ]
 }

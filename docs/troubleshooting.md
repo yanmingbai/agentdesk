@@ -77,6 +77,30 @@ agentdesk click "<element_id>"                            # 走 Action，不走�
 
 `element_id` 形如 `s<毫秒>-<pid>:<路径>`，落盘在 `~/.cache/agentdesk/snapshots/`，TTL 10 分钟、最多保留 40 个。过期或应用重启后 id 失效，重新 `snapshot` 拿新 id 即可。界面可能已变化，操作前重新快照是最稳的。
 
+## 观测绑定校验失败
+
+**症状**：`ui_click` / `ui_focus` / `ui_set_text` / `highlight(element_id)` 报「观测绑定校验失败：…界面已变化」或「…已无法访问」。
+
+- 说明从快照到现在界面变了（控件换名、换状态、开关弹层），这是防点错位的保护。重新 `ui_snapshot` 拿新的 `element_id`。
+- 元素名称本身是动态的（如倒计时、动画文案、实时数值）才用 `force: true` / CLI `--force` 跳过校验。
+
+## 全部操作被拒：全局急停生效中
+
+**症状**：所有 `key` / `type_text` / `mouse` / `ui_click` / `ui_set_text` 立刻报「全局急停生效中，输入操作被禁止」（英文界面为 "Global emergency stop is active…"），权限窗还没弹就返回。
+
+1. 查看标志：`cat ~/.cache/agentdesk/input-stopped`（含 `reason` 与 `stopped_ms`）。
+2. 确认可以恢复后执行 `agentdesk gate resume`（MCP 工具 `session_resume`）；返回 `was_stopped:true` 即已解除。
+3. 急停与权限门是否启用无关（`AGENTDESK_GATE=0` 下依然生效）；标志路径可用 `AGENTDESK_STOP_FLAG` 改。
+4. 若权限窗正在倒计时时执行了 `agentdesk gate stop`，弹窗会在下一次轮询（约 1 秒内）自动按拒绝退出，审批不会放行。
+
+## highlight 标注不显示 / 位置不对
+
+1. 必须处于图形会话（有 `WAYLAND_DISPLAY`）且 `agentdesk-gate` 可执行（`AGENTDESK_GATE_BIN` 可指定）。浮层异常退出会直接报错并带退出码。
+2. 坐标是**逻辑屏幕坐标**，与 `ui_snapshot` / `windows` 的 bbox 一致；有缩放（如 150%）时浮层内部自动换算物理像素。多屏时标注画在框所在的那块显示器上。
+3. 默认 2.5 秒后自动关闭，`duration_ms` 可调到 60000；`text` 过长会自动换行并在屏幕内夹取。
+4. 标注是鼠标穿透的 overlay：`agentdesk shot` 截图时它会自动隐藏、截完恢复，看不到标注属于正常；用系统截图（如 `cosmic-screenshot` 手动截）才能看到它。
+5. 不用 layer-shell 的桌面环境会降级为置顶普通窗口，位置可能受面板影响。
+
 ## MCP 客户端里看不到工具
 
 1. 手动验证服务器：

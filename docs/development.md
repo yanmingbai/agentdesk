@@ -5,9 +5,10 @@
 ## 工作区结构
 
 ```
-crates/agentdesk-core   能力层：env / a11y / capture / input / clipboard / store / doctor
+crates/agentdesk-core   能力层：env / a11y / capture / input / clipboard / store / doctor / gate / highlight
 crates/agentdesk-mcp    stdio MCP 服务器（自有最小 JSON-RPC 实现，无 SDK 依赖）
 crates/agentdesk-cli    CLI，命令与 MCP 工具一一对应
+crates/agentdesk-gate   权限弹窗 + 高亮浮层（GTK3 + gtk-layer-shell，独立进程）
 skill/SKILL.md          给智能体看的使用说明（安装器复制到客户端技能目录）
 install/install.sh      安装 / 卸载
 docs/                   架构、工具参考、故障排查

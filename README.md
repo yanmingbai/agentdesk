@@ -18,7 +18,10 @@
 ## 亮点
 
 - **无障碍优先**：用 AT-SPI 无障碍树按文本定位控件并直接触发动作，不截屏、不猜坐标、不赌像素。
-- **输入权限门**：键鼠注入前弹出置顶确认窗（可接受 / 拒绝 / 等待），超时按默认动作执行——智能体不能在你工作时擅自动手。
+- **输入权限门**：键鼠注入前弹出置顶确认窗（可接受 / 拒绝 / 等待 / 拒绝并停止），超时按默认动作执行——智能体不能在你工作时擅自动手。
+- **观测绑定校验**：`ui_click` / `ui_focus` / `ui_set_text` 执行前核对目标控件当前的名称与角色，界面变了就拒绝并提示重新快照，不会点到错位的按钮。
+- **看得见的操作**：`highlight` 把即将操作的控件用橙色框 + 文字标签标在屏幕上（鼠标穿透、自动消失），`dry_run` 可以先预演参数与目标窗口而不注入。
+- **全局急停**：`agentdesk gate stop`（或 MCP `session_stop`，或权限窗「拒绝并停止」）一键冻结所有注入与 UI 动作，直到 `gate resume` / `session_resume`。
 - **等待不打断**：选择"等待"收起为可拖动的悬浮小窗继续倒计时；齿轮面板随时改默认动作、等待时长、界面语言。
 - **双语界面**：权限窗与设置面板支持中文 / English，下拉框即时切换。
 - **一次接入，多端通用**：同一套能力同时提供 MCP 工具、CLI 命令与智能体技能文档。
@@ -34,26 +37,37 @@
 
 agentdesk 的做法：**以无障碍（AT-SPI）UI 树为主路径**——用文本定位按钮/输入框并直接触发动作，不截屏、不猜坐标；截图、键鼠注入只作兜底。键鼠注入被权限门统一拦截，误操作与打扰都被关在门外。
 
-## 能力（12 个工具）
+## 能力（15 个工具）
 
 | 工具 | 作用 |
 |---|---|
 | `doctor` | 环境自检（截图 / ydotoold / AT-SPI / 剪贴板 / 显示器），`fix` 自动启用无障碍 |
-| `screenshot` | 整屏 / 单显示器 / 指定窗口截图，区域裁剪、JPEG 压缩 |
+| `screenshot` | 整屏 / 单显示器 / 指定窗口截图，区域裁剪、JPEG 压缩；截图时自动隐藏 highlight 标注 |
 | `windows` | 列出应用与顶层窗口（标题、坐标、聚焦状态） |
 | `ui_snapshot` | 读取无障碍 UI 树：文本、角色、bbox、可执行动作，支持按文本过滤 |
-| `ui_click` | 对元素执行无障碍动作（click/press/activate…） |
-| `ui_set_text` | 向输入控件写文本（EditableText 优先，失败回退粘贴） |
-| `ui_focus` | 焦点移到元素 |
-| `key` | 组合键注入（内核级 uinput，Wayland 可靠） |
-| `type_text` | 文本输入：短 ASCII 按键 / 中文走剪贴板粘贴并自动还原 |
-| `mouse` | 鼠标移动/点击（尽力而为，坐标点击不可靠时给出提示） |
+| `ui_click` | 对元素执行无障碍动作（click/press/activate…）；执行前做观测绑定校验 |
+| `ui_set_text` | 向输入控件写文本（EditableText 优先，失败回退粘贴）；执行前做观测绑定校验 |
+| `ui_focus` | 焦点移到元素；执行前做观测绑定校验 |
+| `key` | 组合键注入（内核级 uinput，Wayland 可靠）；支持 `dry_run` 预演 |
+| `type_text` | 文本输入：短 ASCII 按键 / 中文走剪贴板粘贴并自动还原；支持 `dry_run` |
+| `mouse` | 鼠标移动/点击（尽力而为，坐标点击不可靠时给出提示）；支持 `dry_run` |
 | `clipboard` | 剪贴板读写 |
 | `wait_for` | 轮询等待文本或窗口出现 |
+| `highlight` | 屏幕高亮标注：橙色圆角框 + 文字标签，按 `bbox` 或 `element_id` 定位，到时自动消失 |
+| `session_stop` | 全局急停：冻结所有输入注入与 UI 动作，直到 `session_resume` |
+| `session_resume` | 解除全局急停 |
+
+观测绑定校验：`ui_click` / `ui_focus` / `ui_set_text` 会先读取目标节点当前的名称与角色，与快照记录不一致（或节点已关闭）时拒绝执行并提示重新 `ui_snapshot`；元素名称本身动态变化时可传 `force: true` 跳过。
 
 ### 输入权限门
 
-`key` / `type_text` / `mouse` 在执行前会弹出确认窗（顶部置顶、不抢键盘焦点），可选**接受 / 拒绝 / 等待**；等待会收起为可拖动的悬浮小窗，倒计时继续，超时按默认动作（默认拒绝）执行。避免智能体在你工作时擅自操作键鼠。
+`key` / `type_text` / `mouse` 在执行前会弹出确认窗（顶部置顶、不抢键盘焦点），可选**接受 / 拒绝 / 等待 / 拒绝并停止**；等待会收起为可拖动的悬浮小窗，倒计时继续，超时按默认动作（默认拒绝）执行。避免智能体在你工作时擅自操作键鼠。
+
+**全局急停**：`agentdesk gate stop`（或 MCP `session_stop`）写入停止标志后，所有输入注入、无障碍 UI 动作与键鼠权限门（含正在排队/倒计时的弹窗）一律按拒绝处理，直到 `agentdesk gate resume`（或 `session_resume`）。权限窗里的「拒绝并停止」按钮会拒绝当前请求并同时置急停；弹窗倒计时期间检测到外部急停也会自动按拒绝退出。
+
+**高亮标注**：`highlight` 用全屏透明覆盖层在目标位置画橙色框与文字标签（`bbox` 逻辑坐标或 `element_id`，可带 `text` 与 `duration_ms`，默认 2.5 秒自动消失），鼠标穿透、不抢键盘焦点，用于向用户说明"我要点这里"；不需要权限门，`screenshot` 时自动隐藏、截完恢复。
+
+**预演**：`key` / `type_text` / `mouse` 传 `dry_run: true`（CLI `--dry-run`）只做参数校验并返回执行计划（按键序列、输入模式与字符数、鼠标动作、目标窗口、是否急停），不注入、不弹窗、不改剪贴板。
 
 点左上角**齿轮**展开设置面板：切换超时默认动作（同意/拒绝）、加减等待时间（5 秒步进）、切换界面语言（中文 / English），改动即时保存并对当前倒计时生效，无需手改配置文件。
 
@@ -132,6 +146,8 @@ agentdesk snapshot --app chrome --query 登录
 agentdesk click 's1712345678-1234:0/2/1'
 agentdesk set-text 's1712345678-1234:0/2/1' --text 你好
 agentdesk wait --text 登录成功
+agentdesk highlight --element-id 's1712345678-1234:0/2/1' --text "下一步点这里"
+agentdesk gate stop      # 全局急停；agentdesk gate resume 恢复
 ```
 
 ## 架构
@@ -146,12 +162,13 @@ flowchart LR
     D --> F[cosmic-screenshot<br/>截图与多屏拼接]
     D --> G[ydotool · wl-clipboard<br/>键鼠与剪贴板]
     D -.注入前征求同意.-> H[agentdesk-gate<br/>权限弹窗]
+    D -.屏幕标注.-> H
 ```
 
 - `agentdesk-core`：能力层，AT-SPI 直连、截图拼接、输入注入、快照存储全部只写一份。
 - `agentdesk-mcp`：stdio MCP 服务器，自有最小 JSON-RPC 实现，stdout 只放协议报文。
 - `agentdesk-cli`：与工具一一对应的命令行；`doctor`、`config` 等运维能力也在这里。
-- `agentdesk-gate`：权限弹窗（GTK3 + wlr-layer-shell），独立进程，exit code 语义：0 接受 / 2 拒绝 / 其他按拒绝处理（fail-closed）。
+- `agentdesk-gate`：权限弹窗 + 高亮浮层（GTK3 + wlr-layer-shell），独立进程，exit code 语义：0 接受 / 2 拒绝 / 其他按拒绝处理（fail-closed）。
 
 ## 兼容性与已知限制
 
@@ -160,6 +177,8 @@ flowchart LR
 - 多显示器按坐标拼接，窗口截图用 `target:"window:标题子串"`；有缩放的显示器上 bbox 可能有偏差。
 - 快照（element id）10 分钟过期。
 - 权限门弹窗的拖拽目前只能人工操作（自动化注入无法完成按住拖动）。
+- `highlight` 用逻辑屏幕坐标（与 `ui_snapshot` / `windows` 的 bbox 一致），按显示器缩放换算为物理像素绘制，标注显示在框所在的那块显示器上；鼠标穿透依赖合成器对输入形状的支持，在 COSMIC 上按接口实现、未做自动化点击穿透实测。
+- 全局急停标志文件 `~/.cache/agentdesk/input-stopped`（`AGENTDESK_STOP_FLAG` 可覆盖）；若残留导致全部操作被拒，执行 `agentdesk gate resume` 解除。
 
 ## 开发
 

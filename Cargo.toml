@@ -28,3 +28,4 @@ toml = "0.8"
 fs2 = "0.4"
 gtk = "0.18"
 gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
+libc = "0.2"

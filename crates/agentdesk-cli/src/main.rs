@@ -1,6 +1,6 @@
 use agentdesk_core::a11y::{A11yClient, SnapshotOpts, WaitOpts};
 use agentdesk_core::capture::{self, Rect, ShotRequest};
-use agentdesk_core::{clipboard, doctor, gate, input, store};
+use agentdesk_core::{clipboard, doctor, gate, highlight, input, store};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -62,27 +62,39 @@ enum Cmd {
         #[arg(long)]
         include_unnamed: bool,
     },
-    /// 点击元素（无障碍动作）
+    /// 点击元素（无障碍动作；执行前做观测绑定校验）
     Click {
         element_id: String,
         #[arg(long)]
         action: Option<String>,
+        /// 跳过观测绑定校验（元素名称动态变化时用）
+        #[arg(long)]
+        force: bool,
     },
-    /// 聚焦元素
-    Focus { element_id: String },
-    /// 向输入控件写文本（EditableText 优先，失败回退粘贴）
+    /// 聚焦元素（执行前做观测绑定校验）
+    Focus {
+        element_id: String,
+        #[arg(long)]
+        force: bool,
+    },
+    /// 向输入控件写文本（EditableText 优先，失败回退粘贴；执行前做观测绑定校验）
     SetText {
         element_id: String,
         #[arg(long)]
         text: String,
         #[arg(long)]
         paste_key: Option<String>,
+        #[arg(long)]
+        force: bool,
     },
     /// 发送组合键，如 key "ctrl+v" 或 key ctrl+l enter --gap-ms 800
     Key {
         keys: Vec<String>,
         #[arg(long, default_value_t = 800)]
         gap_ms: u64,
+        /// 只校验并返回将发送的按键与目标窗口，不注入、不弹权限门
+        #[arg(long)]
+        dry_run: bool,
     },
     /// 输入文本（auto：短 ASCII 按键，其余剪贴板粘贴）
     Type {
@@ -92,11 +104,40 @@ enum Cmd {
         mode: String,
         #[arg(long)]
         paste_key: Option<String>,
+        /// 只校验并返回执行计划，不注入、不改剪贴板、不弹权限门
+        #[arg(long)]
+        dry_run: bool,
     },
     /// 鼠标注入（尽力而为）
     Mouse {
         #[command(subcommand)]
         action: MouseCmd,
+    },
+    /// 全局急停开关：停止/恢复一切自动化输入与 UI 动作
+    Gate {
+        #[command(subcommand)]
+        action: GateCmd,
+    },
+    /// 屏幕高亮标注（矩形框+文字，鼠标穿透，自动消失）
+    Highlight {
+        /// 来自 snapshot 的元素 id（与 x/y/width/height 二选一，实时读取坐标）
+        #[arg(long)]
+        element_id: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        x: Option<i32>,
+        #[arg(long, allow_hyphen_values = true)]
+        y: Option<i32>,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long, default_value_t = 2500)]
+        duration_ms: u64,
+        /// element_id 时跳过观测绑定校验
+        #[arg(long)]
+        force: bool,
     },
     /// 剪贴板读写
     Clip {
@@ -132,24 +173,38 @@ enum ConfigCmd {
 }
 
 #[derive(Subcommand)]
+enum GateCmd {
+    /// 开启全局急停：拒绝所有输入注入与 UI 动作，直到 resume
+    Stop,
+    /// 解除全局急停
+    Resume,
+}
+
+#[derive(Subcommand)]
 enum MouseCmd {
     Move {
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
         dx: i32,
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
         dy: i32,
         #[arg(long)]
         absolute: bool,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         x: Option<i32>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         y: Option<i32>,
+        /// 只校验并返回动作摘要，不注入、不弹权限门
+        #[arg(long)]
+        dry_run: bool,
     },
     Click {
         #[arg(long, default_value = "left")]
         button: String,
         #[arg(long, default_value_t = 1)]
         count: u32,
+        /// 只校验并返回动作摘要，不注入、不弹权限门
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -169,6 +224,30 @@ async fn main() -> Result<()> {
         println!("{value}");
     }
     Ok(())
+}
+
+async fn dry_run_output(mut would: Value) -> Value {
+    let target = match tokio::time::timeout(
+        std::time::Duration::from_millis(800),
+        agentdesk_core::a11y::focused_window(),
+    )
+    .await
+    .ok()
+    .flatten()
+    {
+        Some((app, title)) => json!({"app": app, "title": title}),
+        None => Value::Null,
+    };
+    if let Some(obj) = would.as_object_mut() {
+        obj.insert("target_window".into(), target);
+        obj.insert("input_stopped".into(), json!(gate::is_input_stopped()));
+    }
+    json!({
+        "ok": true,
+        "dry_run": true,
+        "would": would,
+        "note": "dry_run：未注入任何事件，未弹权限门"
+    })
 }
 
 async fn run(cmd: Cmd) -> Result<Value> {
@@ -231,9 +310,15 @@ async fn run(cmd: Cmd) -> Result<Value> {
             store::save_snapshot(&out.snapshot_id, &map)?;
             Ok(serde_json::to_value(&out)?)
         }
-        Cmd::Click { element_id, action } => {
+        Cmd::Click {
+            element_id,
+            action,
+            force,
+        } => {
+            gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
             let c = A11yClient::connect().await?;
+            c.check_observation(&entry, force).await?;
             let performed = c.element_action(&entry, action.as_deref()).await?;
             Ok(json!({
                 "ok": true,
@@ -241,9 +326,11 @@ async fn run(cmd: Cmd) -> Result<Value> {
                 "action": performed
             }))
         }
-        Cmd::Focus { element_id } => {
+        Cmd::Focus { element_id, force } => {
+            gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
             let c = A11yClient::connect().await?;
+            c.check_observation(&entry, force).await?;
             let ok = c.element_focus(&entry).await?;
             Ok(json!({"ok": ok, "element": {"id": element_id}}))
         }
@@ -251,9 +338,12 @@ async fn run(cmd: Cmd) -> Result<Value> {
             element_id,
             text,
             paste_key,
+            force,
         } => {
+            gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
             let c = A11yClient::connect().await?;
+            c.check_observation(&entry, force).await?;
             if c.element_set_text(&entry, &text).await.unwrap_or(false) {
                 return Ok(json!({"ok": true, "via": "a11y", "element": {"id": element_id}}));
             }
@@ -264,9 +354,20 @@ async fn run(cmd: Cmd) -> Result<Value> {
                 json!({"ok": true, "via": "paste-fallback", "mode": outcome.mode, "element": {"id": element_id}}),
             )
         }
-        Cmd::Key { keys, gap_ms } => {
+        Cmd::Key {
+            keys,
+            gap_ms,
+            dry_run,
+        } => {
             if keys.is_empty() {
                 anyhow::bail!("至少给一个组合键，例如 agentdesk key \"ctrl+v\"");
+            }
+            if dry_run {
+                let plan = input::plan_keys(&keys, gap_ms)?;
+                return Ok(dry_run_output(json!({
+                    "tool": "key", "keys": plan.combos, "sequences": plan.sequences, "gap_ms": plan.gap_ms
+                }))
+                .await);
             }
             let sent = input::send_sequence(&keys, gap_ms).await?;
             Ok(json!({"ok": true, "sent": keys, "sequences": sent}))
@@ -275,9 +376,71 @@ async fn run(cmd: Cmd) -> Result<Value> {
             text,
             mode,
             paste_key,
+            dry_run,
         } => {
+            if dry_run {
+                let plan = input::plan_type(&text, &mode, paste_key.as_deref())?;
+                return Ok(dry_run_output(json!({
+                    "tool": "type_text", "mode": plan.mode, "chars": plan.chars, "paste_key": plan.paste_key
+                }))
+                .await);
+            }
             let outcome = input::type_text(&text, &mode, paste_key.as_deref()).await?;
             Ok(serde_json::to_value(&outcome)?)
+        }
+        Cmd::Gate { action } => match action {
+            GateCmd::Stop => {
+                let path = gate::stop_input("cli: agentdesk gate stop")?;
+                Ok(json!({
+                    "ok": true,
+                    "stopped": true,
+                    "path": path,
+                    "note": "已开启全局急停：之后所有输入注入与 UI 动作都会被拒绝，直到 agentdesk gate resume"
+                }))
+            }
+            GateCmd::Resume => {
+                let was_stopped = gate::resume_input()?;
+                Ok(json!({"ok": true, "stopped": false, "was_stopped": was_stopped}))
+            }
+        },
+        Cmd::Highlight {
+            element_id,
+            x,
+            y,
+            width,
+            height,
+            text,
+            duration_ms,
+            force,
+        } => {
+            let shown = if let Some(id) = element_id {
+                let entry = store::resolve_element(&id)?;
+                highlight::show_for_element(&entry, force, text.as_deref(), duration_ms).await?
+            } else {
+                match (x, y, width, height) {
+                    (Some(x), Some(y), Some(width), Some(height)) => {
+                        highlight::show(
+                            Rect {
+                                x,
+                                y,
+                                width,
+                                height,
+                            },
+                            text.as_deref(),
+                            duration_ms,
+                        )
+                        .await?
+                    }
+                    _ => anyhow::bail!(
+                        "highlight 需要 --element-id 或完整的 --x --y --width --height"
+                    ),
+                }
+            };
+            Ok(json!({
+                "ok": true,
+                "highlight": serde_json::to_value(&shown)?,
+                "note": "标注显示期间 agentdesk 自己的 shot 会自动隐藏它、截完恢复；duration_ms 后自动关闭"
+            }))
         }
         Cmd::Mouse { action } => match action {
             MouseCmd::Move {
@@ -286,19 +449,48 @@ async fn run(cmd: Cmd) -> Result<Value> {
                 absolute,
                 x,
                 y,
+                dry_run,
             } => {
                 if absolute {
                     let (ax, ay) = match (x, y) {
                         (Some(x), Some(y)) => (x, y),
                         _ => anyhow::bail!("--absolute 需要 --x 与 --y"),
                     };
+                    if dry_run {
+                        return Ok(dry_run_output(json!({
+                            "tool": "mouse", "action": "move", "absolute": true, "x": ax, "y": ay
+                        }))
+                        .await);
+                    }
                     input::mouse_move_abs(ax, ay).await?;
                 } else {
+                    if dry_run {
+                        return Ok(dry_run_output(json!({
+                            "tool": "mouse", "action": "move", "absolute": false, "dx": dx, "dy": dy
+                        }))
+                        .await);
+                    }
                     input::mouse_move_rel(dx, dy).await?;
                 }
                 Ok(json!({"ok": true, "note": "COSMIC 下坐标点击不可靠，优先用 ui 动作"}))
             }
-            MouseCmd::Click { button, count } => {
+            MouseCmd::Click {
+                button,
+                count,
+                dry_run,
+            } => {
+                if dry_run {
+                    let norm = if button.is_empty() {
+                        "left"
+                    } else {
+                        button.as_str()
+                    };
+                    input::mouse_button_code(norm)?;
+                    return Ok(dry_run_output(json!({
+                        "tool": "mouse", "action": "click", "button": norm, "count": count.max(1)
+                    }))
+                    .await);
+                }
                 input::mouse_click(&button, count).await?;
                 Ok(json!({"ok": true, "note": "注入可能对部分应用无效，优先用 ui_click"}))
             }

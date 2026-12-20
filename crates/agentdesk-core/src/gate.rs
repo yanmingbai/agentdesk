@@ -192,17 +192,82 @@ pub fn gate_bin() -> Option<PathBuf> {
     })
 }
 
-fn lock_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from) {
-        return dir.join("agentdesk").join("gate.lock");
+fn state_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
+        return PathBuf::from(dir).join("agentdesk");
     }
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home)
-            .join(".cache")
-            .join("agentdesk")
-            .join("gate.lock");
+        return PathBuf::from(home).join(".cache").join("agentdesk");
     }
-    std::env::temp_dir().join("agentdesk-gate.lock")
+    std::env::temp_dir().join("agentdesk")
+}
+
+fn lock_path() -> PathBuf {
+    state_dir().join("gate.lock")
+}
+
+/// 全局急停标志文件路径：`AGENTDESK_STOP_FLAG` > XDG 缓存目录。
+pub fn stop_flag_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("AGENTDESK_STOP_FLAG") {
+        return PathBuf::from(p);
+    }
+    state_dir().join("input-stopped")
+}
+
+/// 全局急停是否生效（标志文件存在即生效，fail-closed）。
+pub fn is_input_stopped() -> bool {
+    stop_flag_path().is_file()
+}
+
+/// 写入全局急停标志；之后所有输入注入与 UI 动作都被拒绝，直到 [`resume_input`]。
+pub fn stop_input(reason: &str) -> Result<PathBuf> {
+    let path = stop_flag_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("创建急停标志目录 {} 失败", dir.display()))?;
+    }
+    let data = serde_json::json!({
+        "stopped_ms": crate::util::now_ms(),
+        "reason": reason,
+    });
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&data)?)
+        .with_context(|| format!("写入急停标志 {} 失败", tmp.display()))?;
+    std::fs::rename(&tmp, &path)
+        .with_context(|| format!("写入急停标志 {} 失败", path.display()))?;
+    Ok(path)
+}
+
+/// 解除全局急停；返回此前是否处于急停状态。
+pub fn resume_input() -> Result<bool> {
+    let path = stop_flag_path();
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(anyhow::Error::new(e))
+            .with_context(|| format!("删除急停标志 {} 失败", path.display())),
+    }
+}
+
+fn stopped_message(lang: Language) -> String {
+    match lang {
+        Language::Zh => {
+            "全局急停生效中，输入操作被禁止。恢复：agentdesk gate resume（或 MCP 工具 session_resume）"
+                .to_string()
+        }
+        Language::En => {
+            "Global emergency stop is active; input operations are blocked. Resume with `agentdesk gate resume` (or MCP tool session_resume)"
+                .to_string()
+        }
+    }
+}
+
+/// 仅检查全局急停（不弹权限门），供无障碍 UI 动作复用。
+pub fn ensure_not_stopped() -> Result<()> {
+    if is_input_stopped() {
+        bail!(stopped_message(load_language()));
+    }
+    Ok(())
 }
 
 /// 独占排队锁：多个并发请求一次只弹一个窗，其余排队等待。
@@ -223,22 +288,11 @@ fn acquire_queue_lock() -> Result<std::fs::File> {
 }
 
 async fn focused_window_label(lang: Language) -> Option<String> {
-    let client = crate::a11y::A11yClient::connect().await.ok()?;
-    let apps = client.windows().await.ok()?;
-    let prefix = match lang {
-        Language::Zh => "目标窗口：",
-        Language::En => "Target window: ",
-    };
-    apps.into_iter()
-        .flat_map(|a| {
-            let app = a.app.clone();
-            let prefix = prefix.to_owned();
-            a.windows
-                .into_iter()
-                .filter(|w| w.focused)
-                .map(move |w| format!("{prefix}{app} — {}", w.title))
-        })
-        .next()
+    let (app, title) = crate::a11y::focused_window().await?;
+    Some(match lang {
+        Language::Zh => format!("目标窗口：{app} — {title}"),
+        Language::En => format!("Target window: {app} — {title}"),
+    })
 }
 
 fn rejection_message(lang: Language) -> String {
@@ -278,11 +332,14 @@ fn decide(exit_code: Option<i32>, default_action: DefaultAction, lang: Language)
 
 /// 输入操作前调用：需要用户批准才返回 Ok。
 pub async fn ensure_input_allowed(action: &str) -> Result<()> {
+    let lang = load_language();
+    if is_input_stopped() {
+        bail!(stopped_message(lang));
+    }
     let settings = load_settings();
     if !settings.enabled {
         return Ok(());
     }
-    let lang = load_language();
     let bin = gate_bin().with_context(|| match lang {
         Language::Zh => format!(
             "权限门已启用但找不到 {GATE_BIN_NAME} 可执行文件（请重新安装，或设置 AGENTDESK_GATE=0 临时关闭）"
@@ -295,6 +352,10 @@ pub async fn ensure_input_allowed(action: &str) -> Result<()> {
     let _lock = tokio::task::spawn_blocking(acquire_queue_lock)
         .await
         .context("权限门排队任务失败")??;
+    // 排队期间可能已被急停（如上一个弹窗点了「拒绝并停止」），拿到锁后再查一次
+    if is_input_stopped() {
+        bail!(stopped_message(lang));
+    }
 
     let detail = tokio::time::timeout(Duration::from_millis(800), focused_window_label(lang))
         .await
@@ -343,7 +404,12 @@ pub async fn ensure_input_allowed(action: &str) -> Result<()> {
             }
         }
     };
-    decide(code, settings.default_action, lang)
+    decide(code, settings.default_action, lang)?;
+    // 弹窗期间可能被急停（如其它进程执行了 gate stop），批准也不放行
+    if is_input_stopped() {
+        bail!(stopped_message(lang));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -424,5 +490,24 @@ mod tests {
         assert!(decide(Some(3), DefaultAction::Accept, Language::En).is_err());
         assert!(decide(None, DefaultAction::Accept, Language::Zh).is_ok());
         assert!(decide(None, DefaultAction::Reject, Language::En).is_err());
+    }
+
+    #[test]
+    fn stop_flag_flow() {
+        let dir = std::env::temp_dir().join(format!("agentdesk-stop-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let flag = dir.join("input-stopped");
+        // SAFETY: 独立环境变量，仅本测试使用，不与其它测试争用
+        unsafe { std::env::set_var("AGENTDESK_STOP_FLAG", &flag) };
+        assert!(!is_input_stopped());
+        assert!(ensure_not_stopped().is_ok());
+        stop_input("test").unwrap();
+        assert!(is_input_stopped());
+        assert!(ensure_not_stopped().is_err());
+        assert!(resume_input().unwrap());
+        assert!(!is_input_stopped());
+        assert!(!resume_input().unwrap());
+        unsafe { std::env::remove_var("AGENTDESK_STOP_FLAG") };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -181,7 +181,12 @@ pub async fn screenshot(req: &ShotRequest) -> Result<ShotResult> {
     let monitor_list = monitors().await.unwrap_or_default();
     let dir = unique_dir("shots")?;
     let dir_str = dir.to_string_lossy().into_owned();
-    let out = run_cmd(
+    // 截图前让高亮标注浮层暂时隐藏，避免把标注框画进截图
+    let overlays = crate::highlight::hide_for_capture();
+    if overlays > 0 {
+        crate::util::sleep_ms(140).await;
+    }
+    let out_res = run_cmd(
         "cosmic-screenshot",
         &[
             "--interactive=false",
@@ -192,8 +197,11 @@ pub async fn screenshot(req: &ShotRequest) -> Result<ShotResult> {
         ],
         Duration::from_secs(20),
     )
-    .await
-    .context("cosmic-screenshot 不可用（本机请确认已安装 cosmic-utils）")?;
+    .await;
+    if overlays > 0 {
+        crate::highlight::show_after_capture();
+    }
+    let out = out_res.context("cosmic-screenshot 不可用（本机请确认已安装 cosmic-utils）")?;
     if !out.ok() {
         bail!("cosmic-screenshot 失败: {}", out.stderr.trim());
     }

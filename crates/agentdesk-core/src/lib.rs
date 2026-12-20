@@ -8,6 +8,7 @@
 //! - [`env`]      会话环境探测与无障碍启用
 //! - [`doctor`]   一体化环境自检
 //! - [`gate`]     输入权限门（键鼠注入前弹窗确认）
+//! - [`highlight`] 屏幕高亮标注（矩形框+文字浮层，截图时自动隐藏）
 //! - [`store`]    快照持久化（跨进程解析 element_id）
 
 pub mod a11y;
@@ -16,6 +17,7 @@ pub mod clipboard;
 pub mod doctor;
 pub mod env;
 pub mod gate;
+pub mod highlight;
 pub mod input;
 pub mod store;
 pub mod util;

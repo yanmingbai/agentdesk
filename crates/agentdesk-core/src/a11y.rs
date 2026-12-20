@@ -530,6 +530,38 @@ impl A11yClient {
         best.ok_or_else(|| anyhow!("找不到标题包含「{title_substr}」且有有效坐标的窗口"))
     }
 
+    /// 观测绑定校验：执行动作前核对元素当前的名称/角色是否仍与快照一致。
+    /// 不一致或元素已不可访问时拒绝执行；`force` 为 true 时跳过校验。
+    pub async fn check_observation(&self, e: &StoreEntry, force: bool) -> Result<()> {
+        if force {
+            return Ok(());
+        }
+        let live_role = self.get_role(&e.bus, &e.path).await;
+        let live_name = self.get_name(&e.bus, &e.path).await;
+        if live_role.is_empty() {
+            bail!(
+                "观测绑定校验失败：元素 {}「{}」已无法访问（可能已关闭或界面已变化）。请重新 ui_snapshot 获取最新 element_id",
+                e.role,
+                e.name
+            );
+        }
+        if live_role != e.role || live_name != e.name {
+            bail!(
+                "观测绑定校验失败：快照为 {}「{}」，当前为 {}「{}」——界面已变化。请重新 ui_snapshot；若该元素名称本身是动态的，可传 force=true 跳过校验",
+                e.role,
+                e.name,
+                live_role,
+                live_name
+            );
+        }
+        Ok(())
+    }
+
+    /// 元素当前的屏幕坐标（实时查询，非快照值）。
+    pub async fn element_extents(&self, e: &StoreEntry) -> Option<BBox> {
+        self.get_extents(&e.bus, &e.path).await
+    }
+
     /// 对元素执行首选动作（默认 click/press/activate 优先）。
     pub async fn element_action(&self, e: &StoreEntry, action: Option<&str>) -> Result<String> {
         let acts = self.get_actions_raw(&e.bus, &e.path).await;
@@ -651,6 +683,21 @@ impl A11yClient {
             crate::util::sleep_ms(opts.interval_ms.max(150)).await;
         }
     }
+}
+
+/// 当前聚焦窗口（应用名, 标题）；拿不到时为 None。
+pub async fn focused_window() -> Option<(String, String)> {
+    let client = A11yClient::connect().await.ok()?;
+    let apps = client.windows().await.ok()?;
+    apps.into_iter()
+        .flat_map(|a| {
+            let app = a.app.clone();
+            a.windows
+                .into_iter()
+                .filter(|w| w.focused)
+                .map(move |w| (app.clone(), w.title.clone()))
+        })
+        .next()
 }
 
 fn decode_states(words: &[u32]) -> Vec<String> {

@@ -12,3 +12,4 @@ agentdesk-core = { path = "../agentdesk-core" }
 clap = { workspace = true }
 gtk = { workspace = true }
 gtk-layer-shell = { workspace = true }
+libc = { workspace = true }
