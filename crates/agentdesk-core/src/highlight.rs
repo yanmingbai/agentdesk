@@ -169,7 +169,8 @@ pub async fn show(rect: Rect, text: Option<&str>, duration_ms: u64) -> Result<Hi
     if let Some(t) = &text {
         cmd.arg("--text").arg(t);
     }
-    cmd.stdin(std::process::Stdio::null());
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null());
     let mut child = cmd
         .spawn()
         .with_context(|| format!("启动高亮浮层 {} 失败", bin.display()))?;
