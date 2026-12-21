@@ -173,6 +173,14 @@ fn role_has_text(role: &str) -> bool {
     role.contains("text") || role == "label" || role == "caption" || role == "paragraph"
 }
 
+fn app_label(name: &str) -> String {
+    if name.is_empty() {
+        "(未命名)".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
 pub struct A11yClient {
     conn: zbus::Connection,
 }
@@ -419,6 +427,9 @@ impl A11yClient {
             while !level.is_empty() {
                 if map.len() >= opts.max_nodes {
                     truncated = true;
+                    if nodes.len() > nodes_before {
+                        apps_matched.push(app_label(&aname));
+                    }
                     break 'apps;
                 }
                 let fetched = self.fetch_level(&level, opts.max_depth).await;
@@ -464,6 +475,9 @@ impl A11yClient {
                     if keep {
                         if map.len() >= opts.max_nodes {
                             truncated = true;
+                            if nodes.len() > nodes_before {
+                                apps_matched.push(app_label(&aname));
+                            }
                             break 'apps;
                         }
                         let el_id = format!("{snap_id}:{}", nd.idpath);
@@ -509,11 +523,7 @@ impl A11yClient {
                 level = next;
             }
             if nodes.len() > nodes_before {
-                apps_matched.push(if aname.is_empty() {
-                    "(未命名)".to_string()
-                } else {
-                    aname
-                });
+                apps_matched.push(app_label(&aname));
             }
         }
 
@@ -1064,5 +1074,30 @@ mod tests {
         let with_bounds = format_snapshot_dsl(&out, true);
         assert!(with_bounds.contains("a1/0 frame \"Clash Verge\" @0,0,940,576"));
         assert!(!with_bounds.contains("a2/0/0"));
+    }
+
+    #[test]
+    fn app_label_fallback() {
+        assert_eq!(app_label(""), "(未命名)");
+        assert_eq!(app_label("firefox"), "firefox");
+    }
+
+    /// 回归：max_nodes 截断时 apps 列表曾为空（break 'apps 跳过了推送）。
+    /// 无无障碍总线的环境（如 CI）静默跳过。
+    #[tokio::test]
+    async fn truncated_snapshot_still_lists_apps() {
+        let Ok(c) = A11yClient::connect().await else {
+            return;
+        };
+        let opts = SnapshotOpts {
+            max_nodes: 5,
+            ..Default::default()
+        };
+        let Ok((out, _)) = c.snapshot(&opts).await else {
+            return;
+        };
+        if out.truncated {
+            assert!(!out.apps.is_empty(), "截断时 apps 不应为空");
+        }
     }
 }
