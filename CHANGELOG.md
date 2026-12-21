@@ -10,6 +10,7 @@
 - 输入预演（dry-run）：`key` / `type_text` / `mouse` 支持 `dry_run: true`（CLI `--dry-run`），只做参数校验并返回执行计划（将发送的按键与 uinput 序列 / 输入模式与字符数 / 鼠标动作、目标窗口、是否处于急停），不注入事件、不弹权限门、不改剪贴板
 - 全局急停开关：`agentdesk gate stop` / `agentdesk gate resume`（标志文件 `~/.cache/agentdesk/input-stopped`，`AGENTDESK_STOP_FLAG` 可覆盖；实现位于 core 的 `gate` 模块，CLI 仅暴露运维入口）；生效期间 fail-closed 拒绝一切输入注入与无障碍 UI 动作并给出中英文提示；MCP 工具 `session_stop` / `session_resume`；权限窗新增「拒绝并停止 / Reject & Stop」按钮（拒绝当前请求并写入停止标志），倒计时期间检测到外部急停（如 CLI `gate stop`）时自动按拒绝退出
 - 屏幕高亮标注 `highlight`：MCP 工具与 CLI `agentdesk highlight`，由 `agentdesk-gate --highlight` 以 GTK3 + wlr-layer-shell 全屏透明覆盖层绘制圆角矩形框与文字标签（橙色描边，位于框所在显示器，按显示器缩放换算物理像素），默认 2.5 秒后自动消失（`duration_ms` 500–60000），不抢键盘焦点、鼠标穿透，无需输入权限门；支持 `bbox`（逻辑坐标，与 `ui_snapshot` / `windows` 一致）或 `element_id`（实时读取坐标并做观测绑定校验，标签缺省为元素名）；`screenshot` / `shot` 截图时自动隐藏标注、截完恢复（`~/.cache/agentdesk/highlights/<pid>.pid` 登记 + SIGUSR1/SIGUSR2，校验目标进程命令行防误伤）
+- 权限门「同意后免询问」：权限窗点一次「接受」后，在免询问时长内（`trust_enabled` 默认开启、`trust_secs` 默认 300 秒即 5 分钟）新的键鼠输入请求直接放行、不再弹窗（标志文件 `~/.cache/agentdesk/gate-trust`，`AGENTDESK_TRUST_FLAG` 可覆盖）；超时自动同意不算用户同意；弹窗底部提示「接受后 N 分钟内不再询问」；设置面板新增「同意后免询问」开关（开启/关闭）与时长调节（1 分钟步进，1–60 分钟），`agentdesk config set gate.trust_enabled|gate.trust_secs` 亦可；`agentdesk config get` 增加 `trust` 字段（是否生效与剩余秒数）；`agentdesk gate stop` 立即作废已有免询问窗口；排队中的请求拿到锁后会重新检查免询问窗口
 - 权限门弹层/浮层显示的目标窗口改为经 `focused_window` 单次查询（抽取为 `a11y::focused_window`，dry-run 与权限门共用）
 
 ### 文档

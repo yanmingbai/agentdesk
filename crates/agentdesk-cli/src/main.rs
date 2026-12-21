@@ -166,9 +166,9 @@ enum Cmd {
 enum ConfigCmd {
     /// 打印当前配置与配置文件路径
     Get,
-    /// 修改配置项：gate.enabled / gate.timeout_secs / gate.default_action / ui.language
+    /// 修改配置项：gate.enabled / gate.timeout_secs / gate.default_action / gate.trust_enabled / gate.trust_secs / ui.language
     Set { key: String, value: String },
-    /// 打开图形设置窗口（空闲时调整默认动作与等待时间）
+    /// 打开图形设置窗口（空闲时调整默认动作、等待时间与免询问时长）
     Ui,
 }
 
@@ -529,11 +529,16 @@ async fn run(cmd: Cmd) -> Result<Value> {
         Cmd::Config { action } => match action {
             ConfigCmd::Get => {
                 let settings = gate::load_settings();
+                let trust_remaining_ms = gate::trust_remaining_ms();
                 Ok(json!({
                     "path": gate::config_path(),
                     "gate": settings,
                     "ui": { "language": gate::load_language().code() },
                     "gate_bin": gate::gate_bin(),
+                    "trust": {
+                        "active": settings.trust_enabled && trust_remaining_ms.is_some(),
+                        "remaining_secs": trust_remaining_ms.map(|ms| ms.div_ceil(1000)).unwrap_or(0),
+                    },
                 }))
             }
             ConfigCmd::Set { key, value } => {
@@ -569,8 +574,21 @@ async fn run(cmd: Cmd) -> Result<Value> {
                             _ => anyhow::bail!("gate.default_action 需为 accept 或 reject"),
                         }
                     }
+                    "gate.trust_enabled" => {
+                        settings.trust_enabled = match value.as_str() {
+                            "1" | "true" | "on" | "yes" => true,
+                            "0" | "false" | "off" | "no" => false,
+                            _ => anyhow::bail!("gate.trust_enabled 需为 true/false"),
+                        }
+                    }
+                    "gate.trust_secs" => {
+                        settings.trust_secs = value
+                            .parse::<u64>()
+                            .map_err(|_| anyhow::anyhow!("gate.trust_secs 需为正整数"))?
+                            .max(1)
+                    }
                     other => anyhow::bail!(
-                        "未知配置项 {other}（支持 gate.enabled / gate.timeout_secs / gate.default_action / ui.language）"
+                        "未知配置项 {other}（支持 gate.enabled / gate.timeout_secs / gate.default_action / gate.trust_enabled / gate.trust_secs / ui.language）"
                     ),
                 }
                 let path = gate::save_settings(&settings)?;

@@ -61,7 +61,7 @@ agentdesk 的做法：**以无障碍（AT-SPI）UI 树为主路径**——用文
 
 ### 输入权限门
 
-`key` / `type_text` / `mouse` 在执行前会弹出确认窗（顶部置顶、不抢键盘焦点），可选**接受 / 拒绝 / 等待 / 拒绝并停止**；等待会收起为可拖动的悬浮小窗，倒计时继续，超时按默认动作（默认拒绝）执行。避免智能体在你工作时擅自操作键鼠。
+`key` / `type_text` / `mouse` 在执行前会弹出确认窗（顶部置顶、不抢键盘焦点），可选**接受 / 拒绝 / 等待 / 拒绝并停止**；等待会收起为可拖动的悬浮小窗，倒计时继续，超时按默认动作（默认拒绝）执行。**同意后免询问**：点一次「接受」后，默认接下来 5 分钟内不再弹窗（超时自动同意不算），弹窗底部会提示；可在设置面板或配置里关闭、调整时长。避免智能体在你工作时擅自操作键鼠。
 
 **全局急停**：`agentdesk gate stop`（或 MCP `session_stop`）写入停止标志后，所有输入注入、无障碍 UI 动作与键鼠权限门（含正在排队/倒计时的弹窗）一律按拒绝处理，直到 `agentdesk gate resume`（或 `session_resume`）。权限窗里的「拒绝并停止」按钮会拒绝当前请求并同时置急停；弹窗倒计时期间检测到外部急停也会自动按拒绝退出。
 
@@ -69,7 +69,7 @@ agentdesk 的做法：**以无障碍（AT-SPI）UI 树为主路径**——用文
 
 **预演**：`key` / `type_text` / `mouse` 传 `dry_run: true`（CLI `--dry-run`）只做参数校验并返回执行计划（按键序列、输入模式与字符数、鼠标动作、目标窗口、是否急停），不注入、不弹窗、不改剪贴板。
 
-点左上角**齿轮**展开设置面板：切换超时默认动作（同意/拒绝）、加减等待时间（5 秒步进）、切换界面语言（中文 / English），改动即时保存并对当前倒计时生效，无需手改配置文件。
+点左上角**齿轮**展开设置面板：切换超时默认动作（同意/拒绝）、加减等待时间（5 秒步进）、开关「同意后免询问」与调节免询问时长（默认开启、5 分钟，1 分钟步进，1–60 分钟）、切换界面语言（中文 / English），改动即时保存并对当前倒计时生效，无需手改配置文件。
 
 ```toml
 # ~/.config/agentdesk/config.toml
@@ -77,12 +77,14 @@ agentdesk 的做法：**以无障碍（AT-SPI）UI 树为主路径**——用文
 enabled = true
 timeout_secs = 15
 default_action = "reject"   # 或 accept
+trust_enabled = true        # 同意后一段时间内不再询问
+trust_secs = 300            # 免询问时长（秒），默认 5 分钟
 
 [ui]
 language = "zh"             # 或 en；AGENTDESK_LANG 可临时覆盖
 ```
 
-`agentdesk config get` / `agentdesk config set gate.timeout_secs 30` / `agentdesk config set ui.language en`；临时关闭：`AGENTDESK_GATE=0`。安装器首次安装时会询问界面语言（非交互安装默认中文）。
+`agentdesk config get` / `agentdesk config set gate.timeout_secs 30` / `agentdesk config set gate.trust_secs 600` / `agentdesk config set ui.language en`；临时关闭：`AGENTDESK_GATE=0`。安装器首次安装时会询问界面语言（非交互安装默认中文）。
 
 没有请求弹窗时也可以调参数：运行 `agentdesk config ui`，或从应用菜单打开「agentdesk 设置」，用的是同一套图形设置面板。
 

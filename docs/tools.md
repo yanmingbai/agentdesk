@@ -11,9 +11,10 @@
 所有键鼠注入（`key`、`type_text`、`mouse`）在真正执行前会弹出确认窗（`agentdesk-gate`，layer-shell 置顶、不抢键盘焦点）：
 
 - **接受**：放行本次操作；**拒绝**：工具返回错误；**等待**：窗口收起为顶部小浮窗（可拖动），倒计时继续；**拒绝并停止**：拒绝本次并写入全局急停标志，提示窗以退出码 2 关闭
-- 超时未操作按配置的默认动作（同意/拒绝）执行；多个并发请求自动排队，一次只弹一个
+- **同意后免询问**：用户点一次「接受」后，接下来 `trust_secs` 秒内（`trust_enabled` 默认开启、默认 300 秒即 5 分钟）新的输入请求直接放行、不再弹窗；弹窗底部提示「接受后 N 分钟内不再询问」；超时自动同意不算用户同意，不会开启窗口；`agentdesk gate stop` 急停会立即作废已有窗口
+- 超时未操作按配置的默认动作（同意/拒绝）执行；多个并发请求自动排队，一次只弹一个（排队期间前一个已被同意则直接命中免询问窗口）
 - 弹窗期间每秒检查一次全局急停：若外部（如 `agentdesk gate stop`）已置急停，弹窗自动按拒绝退出；即使已获批准，检查到急停也不放行
-- 窗口左上角齿轮：展开设置面板，可直接切换超时默认动作、加减等待时间（5 秒步进，5–300s），改动即时写入 config.toml 并让当前倒计时按新时长重新计时
+- 窗口左上角齿轮：展开设置面板，可直接切换超时默认动作、加减等待时间（5 秒步进，5–300s）、开关「同意后免询问」并调节时长（1 分钟步进，1–60 分钟；关闭时时长行置灰），改动即时写入 config.toml 并让当前倒计时按新时长重新计时
 - `ui_click` / `ui_focus` / `ui_set_text` 等无障碍动作不经过权限门，但受全局急停约束（见下节）
 
 配置 `~/.config/agentdesk/config.toml`：
@@ -23,12 +24,14 @@
 enabled = true        # 临时关闭：AGENTDESK_GATE=0
 timeout_secs = 15     # 超时秒数
 default_action = "reject"   # 超时默认：accept 或 reject
+trust_enabled = true  # 同意一次后在免询问时长内不再弹窗
+trust_secs = 300      # 免询问时长（秒），默认 5 分钟
 
 [ui]
 language = "zh"       # 界面语言：zh 或 en；AGENTDESK_LANG 可临时覆盖
 ```
 
-CLI：`agentdesk config get`；`agentdesk config set gate.timeout_secs 30`（支持 gate.enabled / gate.timeout_secs / gate.default_action / ui.language）；`agentdesk config ui` 打开独立的图形设置窗（等价于请求弹窗里的齿轮面板，无需等待请求；安装器同时提供应用菜单「agentdesk 设置」入口）。界面语言在设置面板里用下拉框切换，即时生效；安装器首次安装时也会询问（非交互安装默认中文）。
+CLI：`agentdesk config get`（`trust` 字段显示当前是否处于免询问窗口及剩余秒数）；`agentdesk config set gate.timeout_secs 30`（支持 gate.enabled / gate.timeout_secs / gate.default_action / gate.trust_enabled / gate.trust_secs / ui.language）；`agentdesk config ui` 打开独立的图形设置窗（等价于请求弹窗里的齿轮面板，无需等待请求；安装器同时提供应用菜单「agentdesk 设置」入口）。界面语言在设置面板里用下拉框切换，即时生效；安装器首次安装时也会询问（非交互安装默认中文）。免询问窗口标志文件默认 `~/.cache/agentdesk/gate-trust`（JSON：`{granted_ms, expires_ms}`），`AGENTDESK_TRUST_FLAG` 可改路径。
 
 ## 全局急停
 

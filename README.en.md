@@ -61,7 +61,7 @@ Observation binding: `ui_click` / `ui_focus` / `ui_set_text` first read the targ
 
 ### Input permission gate
 
-`key`, `type_text` and `mouse` ask the user before executing: a top-anchored, always-on-top prompt (wlr-layer-shell, does not steal keyboard focus) offers **Accept / Reject / Wait / Reject & Stop**. Wait collapses it into a draggable floating pill while the countdown continues; on timeout the configured default (reject by default) applies. This keeps agents from touching your keyboard/mouse while you work.
+`key`, `type_text` and `mouse` ask the user before executing: a top-anchored, always-on-top prompt (wlr-layer-shell, does not steal keyboard focus) offers **Accept / Reject / Wait / Reject & Stop**. Wait collapses it into a draggable floating pill while the countdown continues; on timeout the configured default (reject by default) applies. **Remember after accept**: one click on Accept suppresses further prompts for the next 5 minutes by default (timeout auto-accept does not count); the prompt footer shows a hint and the setting can be turned off or adjusted. This keeps agents from touching your keyboard/mouse while you work.
 
 **Emergency stop**: `agentdesk gate stop` (or MCP `session_stop`) writes a stop flag; all input injection, accessibility UI actions and pending/running prompts are then rejected until `agentdesk gate resume` (or `session_resume`). The prompt's "Reject & Stop" button rejects the current request and sets the stop flag; a prompt whose countdown sees an external stop closes as rejected automatically.
 
@@ -69,7 +69,7 @@ Observation binding: `ui_click` / `ui_focus` / `ui_set_text` first read the targ
 
 **Preview**: `key` / `type_text` / `mouse` accept `dry_run: true` (CLI `--dry-run`) to validate parameters and return the execution plan (key sequences, input mode and char count, mouse action, target window, stop state) without injecting, prompting or touching the clipboard.
 
-The **gear** in the top-left corner expands a settings panel: switch the timeout default action (accept/reject), adjust the wait time in 5-second steps, and pick the UI language (中文 / English). Changes are saved immediately and re-arm the running countdown, no manual config editing needed.
+The **gear** in the top-left corner expands a settings panel: switch the timeout default action (accept/reject), adjust the wait time in 5-second steps, toggle "Skip prompts after accept" and its duration (on by default, 5 minutes, 1-minute steps, 1–60 min), and pick the UI language (中文 / English). Changes are saved immediately and re-arm the running countdown, no manual config editing needed.
 
 ```toml
 # ~/.config/agentdesk/config.toml
@@ -77,12 +77,14 @@ The **gear** in the top-left corner expands a settings panel: switch the timeout
 enabled = true
 timeout_secs = 15
 default_action = "reject"   # or "accept"
+trust_enabled = true        # skip prompts for a while after Accept
+trust_secs = 300            # skip window in seconds, default 5 min
 
 [ui]
 language = "zh"             # or "en"; AGENTDESK_LANG overrides temporarily
 ```
 
-`agentdesk config get` / `agentdesk config set gate.timeout_secs 30` / `agentdesk config set ui.language en`; disable temporarily with `AGENTDESK_GATE=0`. On first install the installer asks for the UI language (non-interactive installs default to Chinese).
+`agentdesk config get` / `agentdesk config set gate.timeout_secs 30` / `agentdesk config set gate.trust_secs 600` / `agentdesk config set ui.language en`; disable temporarily with `AGENTDESK_GATE=0`. On first install the installer asks for the UI language (non-interactive installs default to Chinese).
 
 No pending prompt? Run `agentdesk config ui`, or open "agentdesk 设置" from the app menu — same graphical settings panel.
 

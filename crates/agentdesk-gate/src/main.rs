@@ -127,6 +127,7 @@ button.gate-chip {
 button.gate-chip:hover { color: #cfd3dc; }
 button.gate-chip.active-accept { background-color: #2ea043; border-color: #2ea043; color: #ffffff; }
 button.gate-chip.active-reject { background-color: #c93c37; border-color: #c93c37; color: #ffffff; }
+button.gate-chip.active-off { background-color: #3d3d46; border-color: #4a4a55; color: #ffffff; }
 button.gate-step {
     background-image: none;
     box-shadow: none;
@@ -226,6 +227,10 @@ struct Texts {
     word_reject: &'static str,
     default_action_label: &'static str,
     wait_time_label: &'static str,
+    trust_label: &'static str,
+    trust_time_label: &'static str,
+    word_on: &'static str,
+    word_off: &'static str,
     language_label: &'static str,
     hint_initial: &'static str,
     hint_saved: &'static str,
@@ -247,6 +252,10 @@ const TEXTS_ZH: Texts = Texts {
     word_reject: "拒绝",
     default_action_label: "超时默认动作",
     wait_time_label: "超时等待",
+    trust_label: "同意后免询问",
+    trust_time_label: "免询问时长",
+    word_on: "开启",
+    word_off: "关闭",
     language_label: "语言",
     hint_initial: "改动立即保存到 config.toml",
     hint_saved: "已保存，立即生效",
@@ -268,6 +277,10 @@ const TEXTS_EN: Texts = Texts {
     word_reject: "reject",
     default_action_label: "Default on timeout",
     wait_time_label: "Timeout",
+    trust_label: "Skip prompts after accept",
+    trust_time_label: "Skip duration",
+    word_on: "On",
+    word_off: "Off",
     language_label: "Language",
     hint_initial: "Changes save to config.toml immediately",
     hint_saved: "Saved, applied immediately",
@@ -302,6 +315,27 @@ fn seconds_text(l: Lang, secs: u64) -> String {
     }
 }
 
+/// 整分钟显示为分钟，否则回退秒（CLI 可设置任意秒数）。
+fn duration_text(l: Lang, secs: u64) -> String {
+    if secs >= 60 && secs % 60 == 0 {
+        let mins = secs / 60;
+        match l {
+            Lang::Zh => format!("{mins} 分钟"),
+            Lang::En => format!("{mins} min"),
+        }
+    } else {
+        seconds_text(l, secs)
+    }
+}
+
+fn trust_note_text(l: Lang, secs: u64) -> String {
+    let d = duration_text(l, secs);
+    match l {
+        Lang::Zh => format!("接受后 {d}内不再询问"),
+        Lang::En => format!("After Accept, no prompts for the next {d}"),
+    }
+}
+
 /// 矢量齿轮图标（内嵌 SVG，按颜色与尺寸渲染；无 SVG 加载器时返回 None 走字形兜底）
 const GEAR_SVG: &str = include_str!("../assets/gear.svg");
 
@@ -333,6 +367,16 @@ fn refresh_chips(accept: &gtk::Button, reject: &gtk::Button, d: Decision) {
     }
 }
 
+fn refresh_trust_chips(on: &gtk::Button, off: &gtk::Button, enabled: bool) {
+    on.style_context().remove_class("active-accept");
+    off.style_context().remove_class("active-off");
+    if enabled {
+        on.style_context().add_class("active-accept");
+    } else {
+        off.style_context().add_class("active-off");
+    }
+}
+
 fn main() {
     let args = Args::parse();
     if args.highlight {
@@ -361,6 +405,8 @@ fn main() {
         };
         s
     }));
+    let trust0_enabled = settings.borrow().trust_enabled;
+    let trust0_secs = settings.borrow().trust_secs;
     let deadline: Rc<Cell<Instant>> =
         Rc::new(Cell::new(Instant::now() + Duration::from_secs(timeout0)));
     if gtk::init().is_err() {
@@ -514,6 +560,42 @@ fn main() {
     time_row.pack_start(&time_value, false, false, 0);
     time_row.pack_start(&plus_btn, false, false, 0);
 
+    let trust_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let trust_label = gtk::Label::new(Some(texts(l0).trust_label));
+    trust_label.style_context().add_class("gate-setting-label");
+    let trust_on_chip = gtk::Button::with_label(texts(l0).word_on);
+    let trust_off_chip = gtk::Button::with_label(texts(l0).word_off);
+    for c in [&trust_on_chip, &trust_off_chip] {
+        c.set_relief(gtk::ReliefStyle::None);
+        c.set_focus_on_click(false);
+        c.style_context().add_class("gate-chip");
+    }
+    trust_row.pack_start(&trust_label, false, false, 0);
+    trust_row.pack_start(&trust_on_chip, false, false, 0);
+    trust_row.pack_start(&trust_off_chip, false, false, 0);
+
+    let trust_time_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let trust_time_label = gtk::Label::new(Some(texts(l0).trust_time_label));
+    trust_time_label
+        .style_context()
+        .add_class("gate-setting-label");
+    let trust_minus_btn = gtk::Button::with_label("−");
+    let trust_plus_btn = gtk::Button::with_label("+");
+    for b in [&trust_minus_btn, &trust_plus_btn] {
+        b.set_relief(gtk::ReliefStyle::None);
+        b.set_focus_on_click(false);
+        b.style_context().add_class("gate-step");
+    }
+    let trust_time_value = gtk::Label::new(Some(&duration_text(l0, trust0_secs)));
+    trust_time_value
+        .style_context()
+        .add_class("gate-setting-value");
+    trust_time_row.pack_start(&trust_time_label, false, false, 0);
+    trust_time_row.pack_start(&trust_minus_btn, false, false, 0);
+    trust_time_row.pack_start(&trust_time_value, false, false, 0);
+    trust_time_row.pack_start(&trust_plus_btn, false, false, 0);
+    trust_time_row.set_sensitive(trust0_enabled);
+
     let lang_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let lang_label = gtk::Label::new(Some(texts(l0).language_label));
     lang_label.style_context().add_class("gate-setting-label");
@@ -534,9 +616,12 @@ fn main() {
 
     settings_box.pack_start(&def_row, false, false, 0);
     settings_box.pack_start(&time_row, false, false, 0);
+    settings_box.pack_start(&trust_row, false, false, 0);
+    settings_box.pack_start(&trust_time_row, false, false, 0);
     settings_box.pack_start(&lang_row, false, false, 0);
     settings_box.pack_start(&settings_hint, false, false, 0);
     refresh_chips(&accept_chip, &reject_chip, default0);
+    refresh_trust_chips(&trust_on_chip, &trust_off_chip, trust0_enabled);
 
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let accept_btn = gtk::Button::with_label(texts(l0).btn_accept);
@@ -571,11 +656,18 @@ fn main() {
         None
     };
 
+    let trust_note = gtk::Label::new(Some(&trust_note_text(l0, trust0_secs)));
+    trust_note.style_context().add_class("gate-detail");
+    trust_note.set_xalign(0.0);
+    trust_note.set_line_wrap(true);
+    trust_note.set_max_width_chars(52);
+
     outer.pack_start(&title_row, false, false, 0);
     outer.pack_start(&action_label, false, false, 0);
     outer.pack_start(&detail_label, false, false, 0);
     outer.pack_start(&settings_box, false, false, 0);
     outer.pack_start(&buttons, false, false, 0);
+    outer.pack_start(&trust_note, false, false, 0);
     card.add(&outer);
     window.add(&card);
 
@@ -670,7 +762,19 @@ fn main() {
     };
 
     let finish_a = finish.clone();
-    accept_btn.connect_clicked(move |_| finish_a(Decision::Accept));
+    let settings_a = settings.clone();
+    accept_btn.connect_clicked(move |_| {
+        // 只有用户明确点「接受」才开启免询问窗口（超时自动同意不算）
+        if !gate::is_input_stopped() {
+            let s = settings_a.borrow();
+            if s.trust_enabled
+                && let Err(e) = gate::grant_trust(s.trust_secs)
+            {
+                eprintln!("agentdesk-gate: 写入免询问标志失败: {e}");
+            }
+        }
+        finish_a(Decision::Accept);
+    });
     let finish_r = finish.clone();
     reject_btn.connect_clicked(move |_| finish_r(Decision::Reject));
     let finish_s = finish.clone();
@@ -729,6 +833,12 @@ fn main() {
         let done_b = done_btn_opt.clone();
         let def_label_c = def_label.clone();
         let time_label_c = time_label.clone();
+        let trust_label_c = trust_label.clone();
+        let trust_time_label_c = trust_time_label.clone();
+        let trust_on_c = trust_on_chip.clone();
+        let trust_off_c = trust_off_chip.clone();
+        let trust_value_c = trust_time_value.clone();
+        let trust_note_c = trust_note.clone();
         let lang_label_c = lang_label.clone();
         let accept_chip_c = accept_chip.clone();
         let reject_chip_c = reject_chip.clone();
@@ -758,6 +868,13 @@ fn main() {
             }
             def_label_c.set_text(t.default_action_label);
             time_label_c.set_text(t.wait_time_label);
+            trust_label_c.set_text(t.trust_label);
+            trust_time_label_c.set_text(t.trust_time_label);
+            trust_on_c.set_label(t.word_on);
+            trust_off_c.set_label(t.word_off);
+            let trust_secs = settings_c.borrow().trust_secs;
+            trust_value_c.set_text(&duration_text(l, trust_secs));
+            trust_note_c.set_text(&trust_note_text(l, trust_secs));
             lang_label_c.set_text(t.language_label);
             accept_chip_c.set_label(t.word_accept);
             reject_chip_c.set_label(t.word_reject);
@@ -861,6 +978,68 @@ fn main() {
         plus_btn.connect_clicked(move |_| a(5));
     }
 
+    // 免询问开关：关闭时禁用时长行；请求弹窗里同步显隐底部提示
+    let refresh_trust_ui = {
+        let settings_t = settings.clone();
+        let note_t = trust_note.clone();
+        let row_t = trust_time_row.clone();
+        let value_t = trust_time_value.clone();
+        let lang_t = lang.clone();
+        let on_t = trust_on_chip.clone();
+        let off_t = trust_off_chip.clone();
+        let save_t = save_settings_now.clone();
+        Rc::new(move |enabled: bool| {
+            settings_t.borrow_mut().trust_enabled = enabled;
+            refresh_trust_chips(&on_t, &off_t, enabled);
+            row_t.set_sensitive(enabled);
+            let secs = settings_t.borrow().trust_secs;
+            value_t.set_text(&duration_text(lang_t.get(), secs));
+            note_t.set_text(&trust_note_text(lang_t.get(), secs));
+            if !settings_only && enabled {
+                note_t.show();
+            } else {
+                note_t.hide();
+            }
+            save_t();
+        })
+    };
+    {
+        let r = refresh_trust_ui.clone();
+        trust_on_chip.connect_clicked(move |_| r(true));
+    }
+    {
+        let r = refresh_trust_ui.clone();
+        trust_off_chip.connect_clicked(move |_| r(false));
+    }
+
+    let adjust_trust = {
+        let settings_t = settings.clone();
+        let value_t = trust_time_value.clone();
+        let note_t = trust_note.clone();
+        let lang_t = lang.clone();
+        let save_t = save_settings_now.clone();
+        Rc::new(move |delta: i64| {
+            let mut s = settings_t.borrow_mut();
+            let new = (s.trust_secs as i64 + delta).clamp(60, 3600) as u64;
+            if new == s.trust_secs {
+                return;
+            }
+            s.trust_secs = new;
+            drop(s);
+            value_t.set_text(&duration_text(lang_t.get(), new));
+            note_t.set_text(&trust_note_text(lang_t.get(), new));
+            save_t();
+        })
+    };
+    {
+        let a = adjust_trust.clone();
+        trust_minus_btn.connect_clicked(move |_| a(-60));
+    }
+    {
+        let a = adjust_trust.clone();
+        trust_plus_btn.connect_clicked(move |_| a(60));
+    }
+
     window.connect_destroy({
         let d = decision.clone();
         move |_| {
@@ -903,9 +1082,13 @@ fn main() {
         gear_btn.hide();
         count.hide();
         action_label.hide();
+        trust_note.hide();
         settings_box.show_all();
     } else {
         settings_box.hide();
+        if !trust0_enabled {
+            trust_note.hide();
+        }
     }
     if args.detail.is_empty() {
         detail_label.hide();
@@ -1145,4 +1328,22 @@ fn highlight_main(args: &Args) -> ! {
 
     gtk::main();
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duration_text_formats() {
+        assert_eq!(duration_text(Lang::Zh, 300), "5 分钟");
+        assert_eq!(duration_text(Lang::En, 300), "5 min");
+        assert_eq!(duration_text(Lang::Zh, 90), "90 秒");
+        assert_eq!(duration_text(Lang::En, 90), "90 s");
+        assert_eq!(trust_note_text(Lang::Zh, 300), "接受后 5 分钟内不再询问");
+        assert_eq!(
+            trust_note_text(Lang::En, 300),
+            "After Accept, no prompts for the next 5 min"
+        );
+    }
 }
