@@ -192,7 +192,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 
 结构：`crates/agentdesk-core`（能力层）· `crates/agentdesk-mcp`（stdio MCP 服务器）· `crates/agentdesk-cli`（CLI）· `crates/agentdesk-gate`（权限弹窗）· `skill/`（技能文档）· `install/`（安装器）· `docs/`（文档）。
 
-更多：[架构说明](docs/architecture.md) · [工具参考](docs/tools.md) · [故障排查](docs/troubleshooting.md) · [开发指南](docs/development.md)
+更多：[架构说明](docs/architecture.md) · [工具参考](docs/tools.md) · [操作流程与耗时画像](docs/workflow-timing.md) · [故障排查](docs/troubleshooting.md) · [开发指南](docs/development.md)
 
 ## 卸载
 
