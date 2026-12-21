@@ -63,17 +63,45 @@ pub fn load_snapshot(id: &str) -> Result<SnapshotMap> {
     Ok(data.nodes)
 }
 
-/// 从 "s<id>:0/1/2" 形式的 element_id 解析出快照与元素。
+/// 从 "s<id>:a1/0/2" 形式的 element_id 解析出快照与元素。
+/// 兼容短路径（不含 ':'，如 "a2/0/0"）：回退用最近一次落盘的快照补全前缀。
 pub fn resolve_element(element_id: &str) -> Result<StoreEntry> {
-    let (sid, path) = element_id.split_once(':').with_context(|| {
-        format!(
-            "element_id 格式应为 <snapshot_id>:<路径>，例如 s1234-56:0/1/2（收到 {element_id}）"
-        )
-    })?;
-    let map = load_snapshot(sid)?;
+    let (sid, path) = match element_id.split_once(':') {
+        Some((sid, path)) => (sid.to_string(), path),
+        None => {
+            let sid = latest_snapshot_id().with_context(|| {
+                format!(
+                    "element_id「{element_id}」不含 ':'，且没有可配对的近期快照（请先 ui_snapshot）"
+                )
+            })?;
+            (sid, element_id)
+        }
+    };
+    let map = load_snapshot(&sid)?;
     map.get(path)
         .cloned()
         .with_context(|| format!("快照 {sid} 中找不到元素路径 {path}"))
+}
+
+/// 最近一次落盘的快照 id（按文件名里的毫秒时间戳取最大）。
+fn latest_snapshot_id() -> Option<String> {
+    let dir = snap_dir().ok()?;
+    std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let stem = name.to_str()?.strip_suffix(".json")?;
+            let millis = stem
+                .strip_prefix('s')?
+                .split('-')
+                .next()?
+                .parse::<u128>()
+                .ok()?;
+            Some((millis, stem.to_string()))
+        })
+        .max_by_key(|(millis, _)| *millis)
+        .map(|(_, id)| id)
 }
 
 fn prune_snapshots(dir: &std::path::Path) {
@@ -100,5 +128,35 @@ fn prune_snapshots(dir: &std::path::Path) {
         if i >= MAX_SNAPSHOTS || expired {
             let _ = std::fs::remove_file(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_id_falls_back_to_latest() {
+        // 远未来时间戳确保测试期间它就是「最近一次」快照；用后即删，避免污染真实解析
+        let id = "s99999999999999-999999";
+        let file = snap_dir().unwrap().join(format!("{id}.json"));
+        let mut map = SnapshotMap::new();
+        map.insert(
+            "a7/0/1".to_string(),
+            StoreEntry {
+                bus: ":1.9".to_string(),
+                path: "/org/x".to_string(),
+                role: "button".to_string(),
+                name: "ok".to_string(),
+            },
+        );
+        save_snapshot(id, &map).unwrap();
+        let short = resolve_element("a7/0/1");
+        let full = resolve_element(&format!("{id}:a7/0/1"));
+        let missing = resolve_element("a7/9/9");
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(short.unwrap().name, "ok");
+        assert_eq!(full.unwrap().bus, ":1.9");
+        assert!(missing.is_err());
     }
 }

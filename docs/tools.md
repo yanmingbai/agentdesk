@@ -2,7 +2,7 @@
 
 所有工具在 MCP（`agentdesk-mcp`）与 CLI（`agentdesk`）中能力一致；MCP 参数名即 JSON 字段，CLI 见各节。
 
-约定：`element_id` 形如 `s1712345678-1234:0/2/1`，由 `ui_snapshot` 返回，10 分钟内有效。
+约定：`element_id` 形如 `s1712345678-1234:a1/0/2`，由 `ui_snapshot` 返回，10 分钟内有效；也接受不带前缀的短路径（如 `a1/0/2`），自动配对最近一次快照。
 
 ---
 
@@ -98,10 +98,23 @@ CLI：`agentdesk windows`
 | `max_nodes` | int | 默认 300 |
 | `max_depth` | int | 默认 14 |
 | `include_unnamed` | bool | 默认 false，包含无名节点 |
+| `format` | string | `dsl`（默认，紧凑文本）或 `json`（完整结构，调试用）；仅 MCP，CLI 恒为 JSON |
+| `include_bounds` | bool | 默认 false；DSL 行尾附 `@x,y,w,h` 屏幕坐标（需要 highlight 或空间判断时开）；仅 MCP |
 
 CLI：`agentdesk snapshot --app chrome --query 保存`
 
-返回：`{snapshot_id, apps, scanned, truncated, nodes:[{id, role, name, value?, bbox?, actions?, shortcuts?, states?, depth}]}`
+**DSL 返回**（默认，体积约为 JSON 的 1/5）：
+
+```text
+#s <snapshot_id> | apps: <app1, app2> | scanned: <n>[ | trunc: true]
+<短id> <role> "<name>"[ ="<value>"][ [states,…]][ act:<动作,…>][ key:<快捷键,…>][ @x,y,w,h]
+```
+
+- **短 id**：去掉 `<snapshot_id>:` 前缀的路径（如 `a2/0/1`），可直接回传给 ui_click / ui_set_text / ui_focus / highlight——解析时自动配对最近一次落盘快照；完整形式 `<snapshot_id>:<短id>` 同样有效
+- `="…"`：文本内容（换行/引号已转义为 `\n` `\"`）；`[…]`：状态子集；`act:`：有效动作名（空串与 GTK `;;` 占位垃圾已过滤）；`key:`：归一化快捷键（可直接交给 key 工具，见下）；`@`：仅 include_bounds 时输出
+- 完全无信息的节点（无名、无值、无有效动作、无快捷键、无状态）不输出，但仍在落盘映射里可解析
+
+**JSON 返回**（`format=json`）：`{snapshot_id, apps, scanned, truncated, nodes:[{id, role, name, value?, bbox?, actions?, shortcuts?, states?, depth}]}`
 
 `shortcuts` 为元素自带的快捷键（来自 AT-SPI `GetActions` 的 keybinding 字段，已归一化为 key 工具语法，如 `ctrl+o`）：形如 `[{action, key}]`。菜单项带快捷键时可直接用 key 工具发送，省去二次 snapshot 与 ui_click。
 

@@ -864,6 +864,79 @@ fn normalize_keybinding(kb: &str) -> String {
     mods.join("+")
 }
 
+/// 快照的紧凑 DSL 输出：首行头部 + 每节点一行，体积约为 JSON 的 1/5。
+///
+/// 行格式：`<短id> <role> "<name>"[ ="<value>"][states][ act:…][ key:…][ @x,y,w,h]`
+/// 短 id 去掉了 `<snapshot_id>:` 前缀（如 `a1/0/2`），可直接回传给 ui_click 等
+/// （store::resolve_element 会用最近一次落盘快照补全前缀）。
+/// 完全无信息的节点（无名、无值、无有效动作、无快捷键、无状态）不输出，
+/// 但仍在落盘映射里，不影响解析。
+pub fn format_snapshot_dsl(out: &SnapshotOut, include_bounds: bool) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(out.nodes.len() * 48);
+    let _ = write!(
+        s,
+        "#s {} | apps: {} | scanned: {}",
+        out.snapshot_id,
+        out.apps.join(", "),
+        out.scanned
+    );
+    if out.truncated {
+        s.push_str(" | trunc: true");
+    }
+    let prefix = format!("{}:", out.snapshot_id);
+    for el in &out.nodes {
+        let short = el.id.strip_prefix(&prefix).unwrap_or(&el.id);
+        let acts: Vec<&str> = el
+            .actions
+            .iter()
+            .map(|a| a.as_str())
+            .filter(|a| is_meaningful_action(a))
+            .collect();
+        let named = !el.name.trim().is_empty();
+        let has_value = el.value.as_deref().is_some_and(|v| !v.trim().is_empty());
+        if !named
+            && !has_value
+            && acts.is_empty()
+            && el.shortcuts.is_empty()
+            && el.states.is_empty()
+        {
+            continue;
+        }
+        let _ = write!(s, "\n{short} {} \"{}\"", el.role, escape_dsl(&el.name));
+        if let Some(v) = &el.value {
+            let _ = write!(s, " =\"{}\"", escape_dsl(v));
+        }
+        if !el.states.is_empty() {
+            let _ = write!(s, " [{}]", el.states.join(","));
+        }
+        if !acts.is_empty() {
+            let _ = write!(s, " act:{}", acts.join(","));
+        }
+        if !el.shortcuts.is_empty() {
+            let keys: Vec<&str> = el.shortcuts.iter().map(|sc| sc.key.as_str()).collect();
+            let _ = write!(s, " key:{}", keys.join(","));
+        }
+        if include_bounds && let Some(b) = el.bbox {
+            let _ = write!(s, " @{},{},{},{}", b.x, b.y, b.width, b.height);
+        }
+    }
+    s
+}
+
+/// 动作名是否有效：过滤空串与 GTK 占位垃圾（如 ";;"），只认含字母数字的。
+fn is_meaningful_action(a: &str) -> bool {
+    a.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
+/// DSL 单行结构内的字符串转义：换行/回车/引号/反斜杠。
+fn escape_dsl(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
 /// 当前聚焦窗口（应用名, 标题）；拿不到时为 None。
 pub async fn focused_window() -> Option<(String, String)> {
     let client = A11yClient::connect().await.ok()?;
@@ -937,5 +1010,59 @@ mod tests {
         assert_eq!(sc.len(), 1);
         assert_eq!(sc[0].action, "open");
         assert_eq!(sc[0].key, "ctrl+o");
+    }
+
+    fn el(id: &str, role: &str, name: &str) -> Element {
+        Element {
+            id: id.to_string(),
+            role: role.to_string(),
+            name: name.to_string(),
+            value: None,
+            bbox: None,
+            actions: Vec::new(),
+            shortcuts: Vec::new(),
+            states: Vec::new(),
+            depth: 1,
+        }
+    }
+
+    #[test]
+    fn dsl_format() {
+        let mut frame = el("s1-1:a1/0", "frame", "Clash Verge");
+        frame.bbox = Some(BBox {
+            x: 0,
+            y: 0,
+            width: 940,
+            height: 576,
+        });
+        // 无名、无值、动作全是空串/占位垃圾、无状态 → 应被跳过
+        let mut junk = el("s1-1:a2/0/0", "panel", "");
+        junk.actions = vec!["".to_string(), ";;".to_string()];
+        let mut entry = el("s1-1:a2/1", "entry", "地址栏");
+        entry.value = Some("第一行\n\"引号\"".to_string());
+        entry.states = vec!["enabled".to_string(), "focused".to_string()];
+        let mut menu = el("s1-1:a5/0", "menu", "文件");
+        menu.actions = vec!["<Alt>F;".to_string()];
+        menu.shortcuts = vec![Shortcut {
+            action: "<Alt>F;".to_string(),
+            key: "alt+f".to_string(),
+        }];
+        let out = SnapshotOut {
+            snapshot_id: "s1-1".to_string(),
+            apps: vec!["clash-verge".to_string(), "firefox".to_string()],
+            scanned: 5,
+            truncated: true,
+            nodes: vec![frame, junk, entry, menu],
+        };
+        assert_eq!(
+            format_snapshot_dsl(&out, false),
+            "#s s1-1 | apps: clash-verge, firefox | scanned: 5 | trunc: true\n\
+             a1/0 frame \"Clash Verge\"\n\
+             a2/1 entry \"地址栏\" =\"第一行\\n\\\"引号\\\"\" [enabled,focused]\n\
+             a5/0 menu \"文件\" act:<Alt>F; key:alt+f"
+        );
+        let with_bounds = format_snapshot_dsl(&out, true);
+        assert!(with_bounds.contains("a1/0 frame \"Clash Verge\" @0,0,940,576"));
+        assert!(!with_bounds.contains("a2/0/0"));
     }
 }

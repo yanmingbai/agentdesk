@@ -22,7 +22,8 @@
    - 第一阶段 `tokio::join!` 同时取 role/name/state——role 为空或 defunct 的死节点（如 Chromium 内部占位节点）到此挡掉；
    - 第二阶段对存活节点并发取 actions/extents/text/children。
 4. 保留节点的 `{bus, path, role, name}` 落盘为快照映射（10 分钟 TTL），`element_id` 由此解析；
-5. `shortcuts` 字段：`GetActions` 三元组的 keybinding 归一化为 key 工具语法（`<Alt>F;` → `alt+f`），GTK 的 `;;` 占位垃圾被过滤。
+5. `shortcuts` 字段：`GetActions` 三元组的 keybinding 归一化为 key 工具语法（`<Alt>F;` → `alt+f`），GTK 的 `;;` 占位垃圾被过滤；
+6. MCP 输出默认走紧凑 DSL（`format_snapshot_dsl`）：头部一行 + 每有效节点一行，短 id 免前缀（回传时自动配对最近快照），无信息节点不输出；实测同场景 JSON 42.5KB → DSL 6.1KB。`format=json` 保留完整结构供调试，CLI 恒为 JSON。
 
 > **两阶段的由来**：Chromium 的占位节点对 `Action.GetActions` 完全不响应，若在第一阶段前就并发发出，会吃满单次调用 1500ms 的超时上限。先用 role/state 挡死节点，正是复现旧串行版的安全语义。排查此类问题可设 `AGENTDESK_LOG=1`，超过 400ms 的调用会打印慢日志。
 
@@ -34,7 +35,8 @@
 
 | 输出 | 体积 | 模型消化耗时 |
 |---|---|---|
-| 全量 snapshot JSON | 约 42KB（≈1 万+ token） | 每轮数秒 |
+| 全量 snapshot（JSON） | 约 42KB（≈1 万+ token） | 每轮数秒 |
+| 全量 snapshot（默认 DSL） | 约 6KB（压缩 ~7 倍，含 bounds 约 7.3KB） | 约 1 秒 |
 | 全屏截图（JPEG） | 数百 KB 图像 | 视觉编码+推理，比文本更慢 |
 | 过滤后的 snapshot（app/query） | 几 KB | 亚秒级 |
 

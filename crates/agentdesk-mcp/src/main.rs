@@ -29,6 +29,13 @@ impl ToolOutput {
             image: None,
         }
     }
+
+    fn text(t: String) -> Self {
+        Self {
+            text: t,
+            image: None,
+        }
+    }
 }
 
 fn get_str(v: &Value, k: &str) -> Option<String> {
@@ -183,10 +190,19 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 max_depth: get_u64(args, "max_depth").map(|v| v as u32).unwrap_or(14),
                 include_unnamed: get_bool(args, "include_unnamed").unwrap_or(false),
             };
+            let format = get_str(args, "format").unwrap_or_else(|| "dsl".into());
+            let include_bounds = get_bool(args, "include_bounds").unwrap_or(false);
             let c = A11yClient::connect().await?;
             let (out, map) = c.snapshot(&opts).await?;
             store::save_snapshot(&out.snapshot_id, &map)?;
-            Ok(ToolOutput::json(serde_json::to_value(&out)?))
+            match format.as_str() {
+                "dsl" => Ok(ToolOutput::text(agentdesk_core::a11y::format_snapshot_dsl(
+                    &out,
+                    include_bounds,
+                ))),
+                "json" => Ok(ToolOutput::json(serde_json::to_value(&out)?)),
+                other => bail!("未知 format: {other}（支持 dsl/json）"),
+            }
         }
         "ui_click" => {
             let element_id = require_str(args, "element_id")?;
@@ -544,21 +560,23 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "ui_snapshot",
-            "description": "读取无障碍 UI 树（AT-SPI）：返回结构化控件列表（文本、角色、bbox、可执行动作、自带快捷键 shortcuts），按文本/角色过滤。比截图省 token。先用 windows 或 app 参数限定范围；query 直接检索目标文本。返回的 element id 供 ui_click / ui_set_text / ui_focus 使用；带 shortcuts 的菜单项可直接用 key 工具发送快捷键，跳过再次 snapshot。",
+            "description": "读取无障碍 UI 树（AT-SPI）。默认返回紧凑 DSL 文本（比 JSON 省约 5 倍 token）：首行 `#s <snapshot_id> | apps: … | scanned: …[ | trunc: true]`，之后每节点一行 `<短id> <role> \"<name>\"[ =\"<value>\"][ [states…]][ act:<动作…>][ key:<快捷键…>][ @x,y,w,h]`。短 id（如 a2/0/1）可直接回传给 ui_click / ui_set_text / ui_focus / highlight，自动配对最近一次快照。带 key: 的菜单项可直接用 key 工具发送快捷键，跳过二次 snapshot。先用 windows 或 app 参数限定范围；query 直接检索目标文本。format=json 返回完整结构（调试用），include_bounds=true 时 DSL 行尾附 @x,y,w,h 坐标。",
             "inputSchema": {"type":"object","properties":{
                 "app":{"type":"string","description":"应用名子串，如 chrome / qoder / cosmic-files"},
                 "window":{"type":"string","description":"窗口标题子串"},
                 "query":{"type":"string","description":"按名称/角色/内容过滤（不区分大小写）"},
                 "max_nodes":{"type":"integer","default":300},
                 "max_depth":{"type":"integer","default":14},
-                "include_unnamed":{"type":"boolean","default":false}
+                "include_unnamed":{"type":"boolean","default":false},
+                "format":{"type":"string","enum":["dsl","json"],"default":"dsl","description":"dsl=紧凑文本（默认），json=完整结构"},
+                "include_bounds":{"type":"boolean","default":false,"description":"DSL 行尾附元素屏幕坐标 @x,y,w,h（需要 highlight 或空间判断时开）"}
             }}
         }),
         json!({
             "name": "ui_click",
             "description": "对 ui_snapshot 返回的元素执行动作（默认 click/press/activate 优先）。不依赖鼠标坐标，Wayland 下最可靠。执行前会做观测绑定校验：元素当前的名称/角色与快照不一致则拒绝，需重新 ui_snapshot。",
             "inputSchema": {"type":"object","properties":{
-                "element_id":{"type":"string","description":"如 s1712345678-1234:0/1/2"},
+                "element_id":{"type":"string","description":"如 s1712345678-1234:a2/0/1，或 DSL 短路径 a2/0/1（自动配对最近一次快照）"},
                 "action":{"type":"string","description":"指定动作名；缺省按 click/press/activate 顺序选择"},
                 "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验（元素名称本身动态变化时用）"}
             },"required":["element_id"]}
