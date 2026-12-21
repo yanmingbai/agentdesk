@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -26,6 +26,13 @@ pub struct BBox {
     pub height: i32,
 }
 
+/// 动作自带的快捷键（来自 AT-SPI GetActions 的 keybinding 字段，已归一化为 key 工具语法）。
+#[derive(Debug, Clone, Serialize)]
+pub struct Shortcut {
+    pub action: String,
+    pub key: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Element {
     pub id: String,
@@ -37,6 +44,8 @@ pub struct Element {
     pub bbox: Option<BBox>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shortcuts: Vec<Shortcut>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<String>,
     pub depth: u32,
@@ -189,9 +198,16 @@ impl A11yClient {
     ) -> Result<zbus::Message> {
         let proxy = zbus::Proxy::new(&self.conn, dest, path, iface).await?;
         let fut = proxy.call_method(method, body);
-        timeout(Duration::from_millis(1500), fut)
-            .await
-            .map_err(|_| anyhow!("AT-SPI 调用超时: {iface}.{method} @ {path}"))?
+        let start = std::time::Instant::now();
+        let res = timeout(Duration::from_millis(1500), fut).await;
+        let elapsed = start.elapsed();
+        if elapsed > Duration::from_millis(400) {
+            debug(format!(
+                "慢调用 {}ms: {iface}.{method} @ {dest}{path}",
+                elapsed.as_millis()
+            ));
+        }
+        res.map_err(|_| anyhow!("AT-SPI 调用超时: {iface}.{method} @ {path}"))?
             .map_err(|e| anyhow!("AT-SPI 调用失败 {iface}.{method}: {e}"))
     }
 
@@ -220,16 +236,25 @@ impl A11yClient {
 
     // AT-SPI 协议里 Name 是 D-Bus 只读属性，不是方法（GetName 不存在）
     async fn get_name(&self, dest: &str, path: &str) -> String {
+        let start = std::time::Instant::now();
         let fut = async {
             let proxy = zbus::Proxy::new(&self.conn, dest, path, I_ACCESSIBLE)
                 .await
                 .ok()?;
             proxy.get_property::<String>("Name").await.ok()
         };
-        match timeout(Duration::from_millis(1500), fut).await {
+        let out = match timeout(Duration::from_millis(1500), fut).await {
             Ok(Some(name)) => name,
             _ => String::new(),
+        };
+        let elapsed = start.elapsed();
+        if elapsed > Duration::from_millis(400) {
+            debug(format!(
+                "慢调用 {}ms: Accessible.Name @ {dest}{path}",
+                elapsed.as_millis()
+            ));
         }
+        out
     }
 
     /// 应用声明的 AT-SPI 工具包名（如 "gtk" / "Chromium" / "qt"）。
@@ -273,14 +298,6 @@ impl A11yClient {
         }
     }
 
-    async fn get_actions(&self, dest: &str, path: &str) -> Vec<String> {
-        self.get_actions_raw(dest, path)
-            .await
-            .into_iter()
-            .map(|(n, _, _)| n)
-            .collect()
-    }
-
     async fn get_extents(&self, dest: &str, path: &str) -> Option<BBox> {
         // coordType: 0 = screen
         let msg = match self
@@ -322,6 +339,39 @@ impl A11yClient {
         }
     }
 
+    /// 并发抓取一层节点（同层任务共享一条连接，上限 NODE_CONCURRENCY 个在途）。
+    /// 返回与入参同序、同长的结果（抓失败的槽位为 None）。
+    async fn fetch_level(
+        &self,
+        level: &[(String, String, u32, String)],
+        max_depth: u32,
+    ) -> Vec<Option<NodeData>> {
+        let mut results: Vec<Option<NodeData>> = (0..level.len()).map(|_| None).collect();
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, (bus, path, depth, idpath)) in level.iter().enumerate() {
+            while set.len() >= NODE_CONCURRENCY {
+                if let Some(Ok((i, d))) = set.join_next().await {
+                    results[i] = d;
+                }
+            }
+            let conn = self.conn.clone();
+            let bus = bus.clone();
+            let path = path.clone();
+            let idpath = idpath.clone();
+            let depth = *depth;
+            set.spawn(async move {
+                (
+                    idx,
+                    fetch_node(conn, bus, path, depth, idpath, max_depth).await,
+                )
+            });
+        }
+        while let Some(Ok((i, d))) = set.join_next().await {
+            results[i] = d;
+        }
+        results
+    }
+
     /// 遍历无障碍树并产出快照（同时返回落盘用的映射表）。
     pub async fn snapshot(&self, opts: &SnapshotOpts) -> Result<(SnapshotOut, SnapshotMap)> {
         // 未启用时自动打开（用户态、无害），并给应用一点反应时间。
@@ -361,110 +411,102 @@ impl A11yClient {
                 Err(_) => continue,
             };
             let nodes_before = nodes.len();
-            let mut queue: VecDeque<(String, String, u32, String)> = VecDeque::new();
-            for (i, (cb, cp)) in app_children.into_iter().enumerate() {
-                queue.push_back((cb, cp, 1, format!("a{aidx}/{i}")));
-            }
-            while let Some((bus, path, depth, idpath)) = queue.pop_front() {
+            let mut level: Vec<(String, String, u32, String)> = app_children
+                .into_iter()
+                .enumerate()
+                .map(|(i, (cb, cp))| (cb, cp, 1, format!("a{aidx}/{i}")))
+                .collect();
+            while !level.is_empty() {
                 if map.len() >= opts.max_nodes {
                     truncated = true;
                     break 'apps;
                 }
-                let role = self.get_role(&bus, &path).await;
-                if role.is_empty() {
-                    continue;
-                }
-                if depth == 1
-                    && let Some(f) = &win_filter
-                {
-                    let title = self.get_name(&bus, &path).await.to_ascii_lowercase();
-                    if !title.contains(f) {
+                let fetched = self.fetch_level(&level, opts.max_depth).await;
+                let mut next: Vec<(String, String, u32, String)> = Vec::new();
+                for nd in fetched.into_iter().flatten() {
+                    if nd.depth == 1
+                        && let Some(f) = &win_filter
+                        && !nd.name.to_ascii_lowercase().contains(f)
+                    {
                         continue;
                     }
-                }
-                let name = self.get_name(&bus, &path).await;
-                let raw_states = self.get_state_raw(&bus, &path).await;
-                if decode_states(&raw_states).iter().any(|s| s == "defunct") {
-                    continue;
-                }
-                let states = decode_states(&raw_states);
-                let actions = self.get_actions(&bus, &path).await;
-                let bbox = self.get_extents(&bus, &path).await;
-                scanned += 1;
-                let value = if role_has_text(&role) || states.iter().any(|s| s == "editable") {
-                    self.get_text_value(&bus, &path).await
-                } else {
-                    None
-                };
-                let named = !name.trim().is_empty();
-                let keep = opts.include_unnamed
-                    || named
-                    || !actions.is_empty()
-                    || value.as_deref().is_some_and(|v| !v.is_empty())
-                    || states.iter().any(|s| s == "focused")
-                    || matches!(
-                        role.as_str(),
-                        "entry text"
-                            | "text"
-                            | "label"
-                            | "check box"
-                            | "radio button"
-                            | "combo box"
-                            | "slider"
-                            | "spin button"
-                            | "frame"
-                            | "dialog"
-                            | "alert"
-                            | "push button"
-                            | "toggle button"
-                            | "menu item"
-                            | "page tab"
-                            | "list item"
-                            | "table row"
-                            | "link"
-                    );
-                if keep {
-                    let el_id = format!("{snap_id}:{idpath}");
-                    let qmatch = match &query {
-                        None => true,
-                        Some(q) => {
-                            name.to_ascii_lowercase().contains(q)
-                                || role.to_ascii_lowercase().contains(q)
-                                || value
-                                    .as_deref()
-                                    .map(|v| v.to_ascii_lowercase().contains(q))
-                                    .unwrap_or(false)
+                    scanned += 1;
+                    let actions: Vec<String> =
+                        nd.actions.iter().map(|(n, _, _)| n.clone()).collect();
+                    let shortcuts = extract_shortcuts(&nd.actions);
+                    let named = !nd.name.trim().is_empty();
+                    let keep = opts.include_unnamed
+                        || named
+                        || !actions.is_empty()
+                        || nd.value.as_deref().is_some_and(|v| !v.is_empty())
+                        || nd.states.iter().any(|s| s == "focused")
+                        || matches!(
+                            nd.role.as_str(),
+                            "entry text"
+                                | "text"
+                                | "label"
+                                | "check box"
+                                | "radio button"
+                                | "combo box"
+                                | "slider"
+                                | "spin button"
+                                | "frame"
+                                | "dialog"
+                                | "alert"
+                                | "push button"
+                                | "toggle button"
+                                | "menu item"
+                                | "page tab"
+                                | "list item"
+                                | "table row"
+                                | "link"
+                        );
+                    if keep {
+                        if map.len() >= opts.max_nodes {
+                            truncated = true;
+                            break 'apps;
                         }
-                    };
-                    if qmatch {
-                        nodes.push(Element {
-                            id: el_id,
-                            role: role.clone(),
-                            name: name.clone(),
-                            value,
-                            bbox,
-                            actions: actions.clone(),
-                            states: compact_states(&states),
-                            depth,
-                        });
+                        let el_id = format!("{snap_id}:{}", nd.idpath);
+                        let qmatch = match &query {
+                            None => true,
+                            Some(q) => {
+                                nd.name.to_ascii_lowercase().contains(q)
+                                    || nd.role.to_ascii_lowercase().contains(q)
+                                    || nd
+                                        .value
+                                        .as_deref()
+                                        .map(|v| v.to_ascii_lowercase().contains(q))
+                                        .unwrap_or(false)
+                            }
+                        };
+                        if qmatch {
+                            nodes.push(Element {
+                                id: el_id,
+                                role: nd.role.clone(),
+                                name: nd.name.clone(),
+                                value: nd.value.clone(),
+                                bbox: nd.bbox,
+                                actions,
+                                shortcuts,
+                                states: compact_states(&nd.states),
+                                depth: nd.depth,
+                            });
+                        }
+                        map.insert(
+                            nd.idpath.clone(),
+                            StoreEntry {
+                                bus: nd.bus.clone(),
+                                path: nd.path.clone(),
+                                role: nd.role.clone(),
+                                name: nd.name.clone(),
+                            },
+                        );
                     }
-                    map.insert(
-                        idpath.clone(),
-                        StoreEntry {
-                            bus: bus.clone(),
-                            path: path.clone(),
-                            role: role.clone(),
-                            name: name.clone(),
-                        },
-                    );
-                }
-                if depth < opts.max_depth {
-                    if let Ok(children) = self.get_children(&bus, &path).await {
-                        for (i, (cb, cp)) in children.into_iter().enumerate() {
-                            queue.push_back((cb, cp, depth + 1, format!("{idpath}/{i}")));
-                        }
+                    for (i, (cb, cp)) in nd.children.into_iter().enumerate() {
+                        next.push((cb, cp, nd.depth + 1, format!("{}/{i}", nd.idpath)));
                     }
                 }
+                level = next;
             }
             if nodes.len() > nodes_before {
                 apps_matched.push(if aname.is_empty() {
@@ -700,6 +742,128 @@ impl A11yClient {
     }
 }
 
+/// 单个节点的抓取结果（fetch_node 产出，快照按层并发时使用）。
+struct NodeData {
+    bus: String,
+    path: String,
+    depth: u32,
+    idpath: String,
+    role: String,
+    name: String,
+    states: Vec<String>,
+    actions: Vec<(String, String, String)>,
+    bbox: Option<BBox>,
+    value: Option<String>,
+    children: Vec<(String, String)>,
+}
+
+/// 同一层内并发在途的节点抓取任务数。
+const NODE_CONCURRENCY: usize = 16;
+
+/// 并发抓取单个节点：五个属性同时发 D-Bus 调用，随后按角色补文本值与子节点。
+/// 节点不可访问（role 为空）或已 defunct 时返回 None。
+async fn fetch_node(
+    conn: zbus::Connection,
+    bus: String,
+    path: String,
+    depth: u32,
+    idpath: String,
+    max_depth: u32,
+) -> Option<NodeData> {
+    let c = A11yClient { conn };
+    // 第一阶段：只并发拿 role/name/state。死节点（role 为空或 defunct）常见于
+    // Chromium 内部占位节点，对它发后续调用可能吃满 1500ms 超时，必须先挡掉。
+    let (role, name, raw_states) = tokio::join!(
+        c.get_role(&bus, &path),
+        c.get_name(&bus, &path),
+        c.get_state_raw(&bus, &path),
+    );
+    if role.is_empty() {
+        return None;
+    }
+    let states = decode_states(&raw_states);
+    if states.iter().any(|s| s == "defunct") {
+        return None;
+    }
+    // 第二阶段：存活节点并发拿动作/坐标/文本/子节点。
+    let need_text = role_has_text(&role) || states.iter().any(|s| s == "editable");
+    let (actions, bbox, text, children) = tokio::join!(
+        c.get_actions_raw(&bus, &path),
+        c.get_extents(&bus, &path),
+        async {
+            if need_text {
+                c.get_text_value(&bus, &path).await
+            } else {
+                None
+            }
+        },
+        async {
+            if depth < max_depth {
+                c.get_children(&bus, &path).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        },
+    );
+    Some(NodeData {
+        bus,
+        path,
+        depth,
+        idpath,
+        role,
+        name,
+        states,
+        actions,
+        bbox,
+        value: text,
+        children,
+    })
+}
+
+/// 从 GetActions 三元组 (name, description, keybinding) 中提取有效快捷键。
+/// GTK 对无快捷键的动作会返回 ";;" 之类占位符，按「至少含一个字母数字」过滤。
+fn extract_shortcuts(actions: &[(String, String, String)]) -> Vec<Shortcut> {
+    actions
+        .iter()
+        .filter(|(_, _, k)| k.chars().any(|c| c.is_ascii_alphanumeric()))
+        .map(|(n, _, k)| Shortcut {
+            action: n.clone(),
+            key: normalize_keybinding(k),
+        })
+        .collect()
+}
+
+/// 把 GTK 风格加速键（如 "<Control><Shift>t"）归一化为 key 工具语法（"ctrl+shift+t"）；
+/// 已是加号形式的原样透传（转小写）。ATK 惯用分号作分隔（如 "<Alt>F;"），先剥掉。
+fn normalize_keybinding(kb: &str) -> String {
+    let kb = kb.trim().trim_matches(';').trim();
+    if !kb.starts_with('<') {
+        return kb.to_ascii_lowercase();
+    }
+    let mut mods = Vec::new();
+    let mut rest = kb;
+    while rest.starts_with('<') {
+        let Some(end) = rest.find('>') else { break };
+        let m = &rest[1..end];
+        let m = m.to_ascii_lowercase();
+        let norm = match m.as_str() {
+            "control" | "ctrl" => "ctrl",
+            "shift" => "shift",
+            "alt" | "meta" | "mod1" => "alt",
+            "super" | "mod4" => "super",
+            _ => m.as_str(),
+        };
+        mods.push(norm.to_string());
+        rest = rest[end + 1..].trim_start();
+    }
+    let key = rest.to_ascii_lowercase();
+    if key.is_empty() {
+        return kb.to_ascii_lowercase();
+    }
+    mods.push(key);
+    mods.join("+")
+}
+
 /// 当前聚焦窗口（应用名, 标题）；拿不到时为 None。
 pub async fn focused_window() -> Option<(String, String)> {
     let client = A11yClient::connect().await.ok()?;
@@ -748,5 +912,30 @@ mod tests {
         assert!(states.contains(&"focusable".to_string()));
         assert!(states.contains(&"showing".to_string()));
         assert!(!states.contains(&"focused".to_string()));
+    }
+
+    #[test]
+    fn keybinding_normalize() {
+        assert_eq!(normalize_keybinding("<Control>q"), "ctrl+q");
+        assert_eq!(normalize_keybinding("<Alt>F4"), "alt+f4");
+        assert_eq!(normalize_keybinding("<Control><Shift>z"), "ctrl+shift+z");
+        assert_eq!(normalize_keybinding("<Super>a"), "super+a");
+        assert_eq!(normalize_keybinding("ctrl+shift+t"), "ctrl+shift+t");
+        assert_eq!(normalize_keybinding("F10"), "f10");
+        assert_eq!(normalize_keybinding("<Alt>F;"), "alt+f");
+        assert_eq!(normalize_keybinding("<Control>"), "<control>");
+    }
+
+    #[test]
+    fn shortcuts_extracted() {
+        let acts = vec![
+            ("click".to_string(), String::new(), String::new()),
+            ("open".to_string(), String::new(), "<Control>o".to_string()),
+            ("click".to_string(), String::new(), ";;".to_string()),
+        ];
+        let sc = extract_shortcuts(&acts);
+        assert_eq!(sc.len(), 1);
+        assert_eq!(sc[0].action, "open");
+        assert_eq!(sc[0].key, "ctrl+o");
     }
 }

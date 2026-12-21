@@ -101,7 +101,9 @@ CLI：`agentdesk windows`
 
 CLI：`agentdesk snapshot --app chrome --query 保存`
 
-返回：`{snapshot_id, apps, scanned, truncated, nodes:[{id, role, name, value?, bbox?, actions?, states?, depth}]}`
+返回：`{snapshot_id, apps, scanned, truncated, nodes:[{id, role, name, value?, bbox?, actions?, shortcuts?, states?, depth}]}`
+
+`shortcuts` 为元素自带的快捷键（来自 AT-SPI `GetActions` 的 keybinding 字段，已归一化为 key 工具语法，如 `ctrl+o`）：形如 `[{action, key}]`。菜单项带快捷键时可直接用 key 工具发送，省去二次 snapshot 与 ui_click。
 
 ## ui_click
 

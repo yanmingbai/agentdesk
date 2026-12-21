@@ -544,7 +544,7 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "ui_snapshot",
-            "description": "读取无障碍 UI 树（AT-SPI）：返回结构化控件列表（文本、角色、bbox、可执行动作），按文本/角色过滤。比截图省 token。先用 windows 或 app 参数限定范围；query 直接检索目标文本。返回的 element id 供 ui_click / ui_set_text / ui_focus 使用。",
+            "description": "读取无障碍 UI 树（AT-SPI）：返回结构化控件列表（文本、角色、bbox、可执行动作、自带快捷键 shortcuts），按文本/角色过滤。比截图省 token。先用 windows 或 app 参数限定范围；query 直接检索目标文本。返回的 element id 供 ui_click / ui_set_text / ui_focus 使用；带 shortcuts 的菜单项可直接用 key 工具发送快捷键，跳过再次 snapshot。",
             "inputSchema": {"type":"object","properties":{
                 "app":{"type":"string","description":"应用名子串，如 chrome / qoder / cosmic-files"},
                 "window":{"type":"string","description":"窗口标题子串"},
