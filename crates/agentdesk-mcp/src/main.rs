@@ -56,6 +56,23 @@ fn get_bool(v: &Value, k: &str) -> Option<bool> {
     v.get(k).and_then(|x| x.as_bool())
 }
 
+/// 执行类工具的自动 diff 参数：return_diff 默认 true，diff_wait_ms 默认 120、钳制 0–1000。
+fn diff_params(args: &Value) -> (bool, u64) {
+    (
+        get_bool(args, "return_diff").unwrap_or(true),
+        get_u64(args, "diff_wait_ms").unwrap_or(120).min(1000),
+    )
+}
+
+/// 执行前取 diff 基准：最近一次带 DSL 落盘的快照；return_diff=false 时不取。
+fn diff_base(return_diff: bool) -> Option<String> {
+    if return_diff {
+        agentdesk_core::store::latest_dsl_id()
+    } else {
+        None
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -192,14 +209,42 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
             };
             let format = get_str(args, "format").unwrap_or_else(|| "dsl".into());
             let include_bounds = get_bool(args, "include_bounds").unwrap_or(false);
+            let diff_from = get_str(args, "diff_from").filter(|s| !s.is_empty());
             let c = A11yClient::connect().await?;
             let (out, map) = c.snapshot(&opts).await?;
+            // diff 目标必须在本次快照落盘前解析，否则 "latest" 会指向自己
+            let prev_id = match diff_from.as_deref() {
+                Some("latest") => store::latest_snapshot_id().filter(|id| *id != out.snapshot_id),
+                Some(id) => Some(id.to_string()),
+                None => None,
+            };
             store::save_snapshot(&out.snapshot_id, &map)?;
             match format.as_str() {
-                "dsl" => Ok(ToolOutput::text(agentdesk_core::a11y::format_snapshot_dsl(
-                    &out,
-                    include_bounds,
-                ))),
+                "dsl" => {
+                    let (header, dnodes) = agentdesk_core::a11y::dsl_parts(&out, include_bounds);
+                    let full = agentdesk_core::a11y::assemble_dsl(&header, &dnodes);
+                    let _ = store::save_dsl(
+                        &out.snapshot_id,
+                        &store::DslSnapshot {
+                            apps: out.apps.clone(),
+                            nodes: dnodes.clone(),
+                        },
+                    );
+                    let Some(pid) = prev_id else {
+                        return Ok(ToolOutput::text(full));
+                    };
+                    let text = match store::load_dsl(&pid) {
+                        Ok(prev) => agentdesk_core::a11y::format_snapshot_diff(
+                            &prev.nodes,
+                            &dnodes,
+                            &pid,
+                            &out.snapshot_id,
+                            &full,
+                        ),
+                        Err(_) => agentdesk_core::a11y::mark_fallback(&full, "missing_prev"),
+                    };
+                    Ok(ToolOutput::text(text))
+                }
                 "json" => Ok(ToolOutput::json(serde_json::to_value(&out)?)),
                 other => bail!("未知 format: {other}（支持 dsl/json）"),
             }
@@ -208,16 +253,24 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
             let element_id = require_str(args, "element_id")?;
             gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
+            let (return_diff, diff_wait) = diff_params(args);
+            let prev_id = diff_base(return_diff);
             let c = A11yClient::connect().await?;
             let force = get_bool(args, "force").unwrap_or(false);
             c.check_observation(&entry, force).await?;
             let action = get_str(args, "action");
             let performed = c.element_action(&entry, action.as_deref()).await?;
-            Ok(ToolOutput::json(json!({
+            let summary = json!({
                 "ok": true,
                 "element": {"id": element_id, "role": entry.role, "name": entry.name},
                 "action": performed
-            })))
+            })
+            .to_string();
+            let diff = agentdesk_core::a11y::post_action_diff(prev_id, diff_wait).await;
+            Ok(ToolOutput::text(agentdesk_core::a11y::merge_action_output(
+                &summary,
+                diff.as_deref(),
+            )))
         }
         "ui_focus" => {
             let element_id = require_str(args, "element_id")?;
@@ -237,23 +290,32 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
             let text = require_str(args, "text")?;
             gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
+            let (return_diff, diff_wait) = diff_params(args);
+            let prev_id = diff_base(return_diff);
             let c = A11yClient::connect().await?;
             let force = get_bool(args, "force").unwrap_or(false);
             c.check_observation(&entry, force).await?;
-            if c.element_set_text(&entry, &text).await.unwrap_or(false) {
-                return Ok(ToolOutput::json(json!({
+            let summary = if c.element_set_text(&entry, &text).await.unwrap_or(false) {
+                json!({
                     "ok": true, "via": "a11y",
                     "element": {"id": element_id, "role": entry.role, "name": entry.name}
-                })));
+                })
+            } else {
+                let _ = c.element_focus(&entry).await;
+                agentdesk_core::util::sleep_ms(120).await;
+                let paste_key = get_str(args, "paste_key");
+                let outcome = input::type_text(&text, "paste", paste_key.as_deref()).await?;
+                json!({
+                    "ok": true, "via": "paste-fallback", "mode": outcome.mode,
+                    "element": {"id": element_id, "role": entry.role, "name": entry.name}
+                })
             }
-            let _ = c.element_focus(&entry).await;
-            agentdesk_core::util::sleep_ms(120).await;
-            let paste_key = get_str(args, "paste_key");
-            let outcome = input::type_text(&text, "paste", paste_key.as_deref()).await?;
-            Ok(ToolOutput::json(json!({
-                "ok": true, "via": "paste-fallback", "mode": outcome.mode,
-                "element": {"id": element_id, "role": entry.role, "name": entry.name}
-            })))
+            .to_string();
+            let diff = agentdesk_core::a11y::post_action_diff(prev_id, diff_wait).await;
+            Ok(ToolOutput::text(agentdesk_core::a11y::merge_action_output(
+                &summary,
+                diff.as_deref(),
+            )))
         }
         "key" => {
             let keys_val = args
@@ -273,10 +335,15 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 }))
                 .await);
             }
+            let (return_diff, diff_wait) = diff_params(args);
+            let prev_id = diff_base(return_diff);
             let sent = input::send_sequence(&combos, gap).await?;
-            Ok(ToolOutput::json(
-                json!({"ok": true, "sent": combos, "sequences": sent}),
-            ))
+            let summary = json!({"ok": true, "sent": combos, "sequences": sent}).to_string();
+            let diff = agentdesk_core::a11y::post_action_diff(prev_id, diff_wait).await;
+            Ok(ToolOutput::text(agentdesk_core::a11y::merge_action_output(
+                &summary,
+                diff.as_deref(),
+            )))
         }
         "type_text" => {
             let text = require_str(args, "text")?;
@@ -293,8 +360,15 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 }))
                 .await);
             }
+            let (return_diff, diff_wait) = diff_params(args);
+            let prev_id = diff_base(return_diff);
             let outcome = input::type_text(&text, &mode, paste_key.as_deref()).await?;
-            Ok(ToolOutput::json(serde_json::to_value(&outcome)?))
+            let summary = serde_json::to_value(&outcome)?.to_string();
+            let diff = agentdesk_core::a11y::post_action_diff(prev_id, diff_wait).await;
+            Ok(ToolOutput::text(agentdesk_core::a11y::merge_action_output(
+                &summary,
+                diff.as_deref(),
+            )))
         }
         "mouse" => {
             let action = get_str(args, "action").unwrap_or_else(|| "move".into());
@@ -560,7 +634,7 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "ui_snapshot",
-            "description": "读取无障碍 UI 树（AT-SPI）。默认返回紧凑 DSL 文本（比 JSON 省约 5 倍 token）：首行 `#s <snapshot_id> | apps: … | scanned: …[ | trunc: true]`，之后每节点一行 `<短id> <role> \"<name>\"[ =\"<value>\"][ [states…]][ act:<动作…>][ key:<快捷键…>][ @x,y,w,h]`。短 id（如 a2/0/1）可直接回传给 ui_click / ui_set_text / ui_focus / highlight，自动配对最近一次快照。带 key: 的菜单项可直接用 key 工具发送快捷键，跳过二次 snapshot。先用 windows 或 app 参数限定范围；query 直接检索目标文本。format=json 返回完整结构（调试用），include_bounds=true 时 DSL 行尾附 @x,y,w,h 坐标。",
+            "description": "读取无障碍 UI 树（AT-SPI）。默认返回紧凑 DSL 文本（比 JSON 省约 5 倍 token）：首行 `#s <snapshot_id> | apps: … | scanned: …[ | trunc: true]`，之后每节点一行 `<短id> <role> \"<name>\"[ =\"<value>\"][ [states…]][ act:<动作…>][ key:<快捷键…>][ @x,y,w,h]`。短 id（如 a2/0/1）可直接回传给 ui_click / ui_set_text / ui_focus / highlight，自动配对最近一次快照。带 key: 的菜单项可直接用 key 工具发送快捷键，跳过二次 snapshot。先用 windows 或 app 参数限定范围；query 直接检索目标文本。连续操作时传 diff_from（\"latest\" 或指定 snapshot_id）只返回变化行：`+` 新增、`-` 删除、`~` 属性变化，首行 `#diff … | +a -r ~m`；无变化返回 no change；旧快照缺失/过期或变更超 70% 时自动回退全量 DSL（首行标 fallback）。format=json 返回完整结构（调试用，不支持 diff），include_bounds=true 时 DSL 行尾附 @x,y,w,h 坐标。",
             "inputSchema": {"type":"object","properties":{
                 "app":{"type":"string","description":"应用名子串，如 chrome / qoder / cosmic-files"},
                 "window":{"type":"string","description":"窗口标题子串"},
@@ -569,26 +643,31 @@ fn tool_defs() -> Vec<Value> {
                 "max_depth":{"type":"integer","default":14},
                 "include_unnamed":{"type":"boolean","default":false},
                 "format":{"type":"string","enum":["dsl","json"],"default":"dsl","description":"dsl=紧凑文本（默认），json=完整结构"},
-                "include_bounds":{"type":"boolean","default":false,"description":"DSL 行尾附元素屏幕坐标 @x,y,w,h（需要 highlight 或空间判断时开）"}
+                "include_bounds":{"type":"boolean","default":false,"description":"DSL 行尾附元素屏幕坐标 @x,y,w,h（需要 highlight 或空间判断时开）"},
+                "diff_from":{"type":"string","description":"增量模式：\"latest\" 与最近一次快照对比，或传具体 snapshot_id；仅 format=dsl 时生效"}
             }}
         }),
         json!({
             "name": "ui_click",
-            "description": "对 ui_snapshot 返回的元素执行动作（默认 click/press/activate 优先）。不依赖鼠标坐标，Wayland 下最可靠。执行前会做观测绑定校验：元素当前的名称/角色与快照不一致则拒绝，需重新 ui_snapshot。",
+            "description": "对 ui_snapshot 返回的元素执行动作（默认 click/press/activate 优先）。不依赖鼠标坐标，Wayland 下最可靠。执行前会做观测绑定校验：元素当前的名称/角色与快照不一致则拒绝，需重新 ui_snapshot。成功后默认等待 120ms 并自动附带界面变化 #diff（对比最近一次快照），无需再紧跟一次 ui_snapshot；连续盲操作可传 return_diff=false 跳过。",
             "inputSchema": {"type":"object","properties":{
                 "element_id":{"type":"string","description":"如 s1712345678-1234:a2/0/1，或 DSL 短路径 a2/0/1（自动配对最近一次快照）"},
                 "action":{"type":"string","description":"指定动作名；缺省按 click/press/activate 顺序选择"},
-                "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验（元素名称本身动态变化时用）"}
+                "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验（元素名称本身动态变化时用）"},
+                "return_diff":{"type":"boolean","default":true,"description":"成功后自动附带 #diff；false 跳过额外快照"},
+                "diff_wait_ms":{"type":"integer","default":120,"description":"执行后等待 UI 渲染稳定的毫秒数（0–1000）"}
             },"required":["element_id"]}
         }),
         json!({
             "name": "ui_set_text",
-            "description": "向输入控件写文本：优先无障碍 EditableText.SetTextContents，失败自动回退为聚焦+剪贴板粘贴（支持中文）。执行前会做观测绑定校验，不一致则拒绝并提示重新 ui_snapshot。",
+            "description": "向输入控件写文本：优先无障碍 EditableText.SetTextContents，失败自动回退为聚焦+剪贴板粘贴（支持中文）。执行前会做观测绑定校验，不一致则拒绝并提示重新 ui_snapshot。成功后默认等待 120ms 并自动附带界面变化 #diff（return_diff=false 可跳过）。",
             "inputSchema": {"type":"object","properties":{
                 "element_id":{"type":"string"},
                 "text":{"type":"string"},
                 "paste_key":{"type":"string","description":"粘贴快捷键，终端窗口用 ctrl+shift+v，默认 ctrl+v"},
-                "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验"}
+                "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验"},
+                "return_diff":{"type":"boolean","default":true,"description":"成功后自动附带 #diff；false 跳过额外快照"},
+                "diff_wait_ms":{"type":"integer","default":120,"description":"执行后等待 UI 渲染稳定的毫秒数（0–1000）"}
             },"required":["element_id","text"]}
         }),
         json!({
@@ -601,21 +680,25 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "key",
-            "description": "发送键盘组合键（uinput 内核级，Wayland 可靠）：keys 可为单个 \"ctrl+v\" 或数组 [\"ctrl+l\",\"enter\"]，gap_ms 为步骤间隔（展开弹层后建议 ≥800ms）。dry_run=true 时只校验并返回将发送的按键与目标窗口，不注入、不弹权限门。",
+            "description": "发送键盘组合键（uinput 内核级，Wayland 可靠）：keys 可为单个 \"ctrl+v\" 或数组 [\"ctrl+l\",\"enter\"]，gap_ms 为步骤间隔（展开弹层后建议 ≥800ms）。dry_run=true 时只校验并返回将发送的按键与目标窗口，不注入、不弹权限门。成功后默认等待 120ms 并自动附带界面变化 #diff（return_diff=false 可跳过；连续盲打建议关）。",
             "inputSchema": {"type":"object","properties":{
                 "keys":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
                 "gap_ms":{"type":"integer","default":800},
-                "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不弹权限门"}
+                "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不弹权限门"},
+                "return_diff":{"type":"boolean","default":true,"description":"成功后自动附带 #diff；false 跳过额外快照"},
+                "diff_wait_ms":{"type":"integer","default":120,"description":"执行后等待 UI 渲染稳定的毫秒数（0–1000）"}
             },"required":["keys"]}
         }),
         json!({
             "name": "type_text",
-            "description": "输入文本 keyboard type：mode=auto 时短 ASCII 走按键、其余（含中文）走剪贴板+粘贴并自动还原剪贴板；可直接用 keys 模式强制按键。dry_run=true 时只返回将采用的模式、字符数与目标窗口，不注入、不改剪贴板、不弹权限门。",
+            "description": "输入文本 keyboard type：mode=auto 时短 ASCII 走按键、其余（含中文）走剪贴板+粘贴并自动还原剪贴板；可直接用 keys 模式强制按键。dry_run=true 时只返回将采用的模式、字符数与目标窗口，不注入、不改剪贴板、不弹权限门。成功后默认等待 120ms 并自动附带界面变化 #diff（return_diff=false 可跳过；连续盲打建议关）。",
             "inputSchema": {"type":"object","properties":{
                 "text":{"type":"string"},
                 "mode":{"type":"string","enum":["auto","keys","paste"],"default":"auto"},
                 "paste_key":{"type":"string","default":"ctrl+v"},
-                "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不改剪贴板、不弹权限门"}
+                "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不改剪贴板、不弹权限门"},
+                "return_diff":{"type":"boolean","default":true,"description":"成功后自动附带 #diff；false 跳过额外快照"},
+                "diff_wait_ms":{"type":"integer","default":120,"description":"执行后等待 UI 渲染稳定的毫秒数（0–1000）"}
             },"required":["text"]}
         }),
         json!({

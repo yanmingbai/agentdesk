@@ -100,6 +100,7 @@ CLI：`agentdesk windows`
 | `include_unnamed` | bool | 默认 false，包含无名节点 |
 | `format` | string | `dsl`（默认，紧凑文本）或 `json`（完整结构，调试用）；仅 MCP，CLI 恒为 JSON |
 | `include_bounds` | bool | 默认 false；DSL 行尾附 `@x,y,w,h` 屏幕坐标（需要 highlight 或空间判断时开）；仅 MCP |
+| `diff_from` | string | 增量模式：`"latest"` 与最近一次快照对比，或传具体 `snapshot_id`；仅 MCP、仅 `format=dsl` 生效 |
 
 CLI：`agentdesk snapshot --app chrome --query 保存`
 
@@ -114,19 +115,36 @@ CLI：`agentdesk snapshot --app chrome --query 保存`
 - `="…"`：文本内容（换行/引号已转义为 `\n` `\"`）；`[…]`：状态子集；`act:`：有效动作名（空串与 GTK `;;` 占位垃圾已过滤）；`key:`：归一化快捷键（可直接交给 key 工具，见下）；`@`：仅 include_bounds 时输出
 - 完全无信息的节点（无名、无值、无有效动作、无快捷键、无状态）不输出，但仍在落盘映射里可解析
 
+**增量 diff**（`diff_from`）：每次 DSL 快照的有效节点列表随快照落盘（`<id>.dsl.json`，同一 10 分钟 TTL 清理）。传 `diff_from` 时以短 id 为键对比，只返回变化：
+
+```text
+#diff <prev_id> -> <curr_id> | +<新增数> -<删除数> ~<变更数>
++ <新增节点行>
+- <短id> <role> "<name>"
+~ <变更后节点行>
+```
+
+- 无任何变化时只返回一行 `#diff … | no change`
+- 变更行数超过当前节点数的 70%（多为切窗口/标签页）自动回退全量 DSL，首行追加 `| fallback: full`
+- 指定的旧快照不存在、已过期或当时输出的是 JSON，同样回退全量并标 `| fallback: missing_prev`，不报错
+
 **JSON 返回**（`format=json`）：`{snapshot_id, apps, scanned, truncated, nodes:[{id, role, name, value?, bbox?, actions?, shortcuts?, states?, depth}]}`
 
 `shortcuts` 为元素自带的快捷键（来自 AT-SPI `GetActions` 的 keybinding 字段，已归一化为 key 工具语法，如 `ctrl+o`）：形如 `[{action, key}]`。菜单项带快捷键时可直接用 key 工具发送，省去二次 snapshot 与 ui_click。
 
 ## ui_click
 
+**执行类工具自动 diff**（`ui_click` / `ui_set_text` / `key` / `type_text`，仅 MCP）：动作成功后默认等待 120ms（`diff_wait_ms` 可调，钳制 0–1000）并自动抓一次快照，与最近一次 DSL 快照对比，在原成功摘要后空一行附带 `#diff`（格式见上节）——「操作 → 看结果」合并为一次调用，无需再紧跟 `ui_snapshot`。`return_diff=false` 跳过额外快照（连续盲打或无需观察的中间步骤）。基准只含单个应用时 diff 快照自动限定该应用提速；无基准（此前没有 DSL 快照）时静默跳过；diff 拉取失败只在末尾附一行 `diff_error: …`，不影响已成功的动作。diff 用的新快照正常落盘，其短 id 可直接用于后续 ui_click。
+
 | 参数 | 类型 | 说明 |
 |---|---|---|
 | `element_id` | string | 必填 |
 | `action` | string | 指定动作名；缺省按 click→press→activate→toggle→open 选择 |
 | `force` | bool | 默认 false；跳过观测绑定校验 |
+| `return_diff` | bool | 默认 true；成功后自动附带 #diff |
+| `diff_wait_ms` | int | 默认 120；执行后等待渲染稳定（0–1000） |
 
-执行前做观测绑定校验（见上节）。CLI：`agentdesk click '<element_id>' [--action press] [--force]`
+执行前做观测绑定校验（见上节）。CLI：`agentdesk click '<element_id>' [--action press] [--force]`（CLI 不带自动 diff）
 
 ## ui_focus
 
@@ -145,6 +163,8 @@ CLI：`agentdesk focus '<element_id>' [--force]`
 | `text` | string | 必填 |
 | `paste_key` | string | 粘贴快捷键，默认 `ctrl+v`；终端用 `ctrl+shift+v` |
 | `force` | bool | 默认 false；跳过观测绑定校验 |
+| `return_diff` | bool | 默认 true；成功后自动附带 #diff |
+| `diff_wait_ms` | int | 默认 120；执行后等待渲染稳定（0–1000） |
 
 先试 `EditableText.SetTextContents`，失败则聚焦 + 剪贴板粘贴（自动还原原剪贴板）。
 
@@ -177,6 +197,8 @@ CLI：`agentdesk highlight --element-id '<element_id>' [--text "点这里"] [--d
 | `keys` | string \| string[] | `"ctrl+v"` 或 `["ctrl+l","enter"]` |
 | `gap_ms` | int | 多步间隔，默认 800（展开弹层后建议 ≥800） |
 | `dry_run` | bool | 默认 false；只做参数校验并返回执行计划，不注入、不弹权限门 |
+| `return_diff` | bool | 默认 true；成功后自动附带 #diff（连续盲打建议关） |
+| `diff_wait_ms` | int | 默认 120；执行后等待渲染稳定（0–1000） |
 
 可用键名：a-z、0-9、标点、enter/esc/tab/space/backspace/delete/insert/home/end/pageup/pagedown/up/down/left/right/f1-f12/ctrl/shift/alt/super/capslock 等。
 
@@ -192,6 +214,8 @@ dry_run 返回：`{ok:true, dry_run:true, would:{tool:"key", keys, sequences, ga
 | `mode` | string | `auto`（默认）/ `keys` / `paste` |
 | `paste_key` | string | 粘贴快捷键，默认 `ctrl+v` |
 | `dry_run` | bool | 默认 false；只返回将采用的模式、字符数与目标窗口，不注入、不改剪贴板、不弹权限门 |
+| `return_diff` | bool | 默认 true；成功后自动附带 #diff（连续盲打建议关） |
+| `diff_wait_ms` | int | 默认 120；执行后等待渲染稳定（0–1000） |
 
 auto：ASCII 且 ≤40 字符 → 按键（自动临时切 fcitx5 英文键盘）；否则 → 剪贴板粘贴并还原。
 

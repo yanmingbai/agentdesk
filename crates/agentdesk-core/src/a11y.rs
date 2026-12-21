@@ -882,19 +882,24 @@ fn normalize_keybinding(kb: &str) -> String {
 /// 完全无信息的节点（无名、无值、无有效动作、无快捷键、无状态）不输出，
 /// 但仍在落盘映射里，不影响解析。
 pub fn format_snapshot_dsl(out: &SnapshotOut, include_bounds: bool) -> String {
+    let (header, nodes) = dsl_parts(out, include_bounds);
+    assemble_dsl(&header, &nodes)
+}
+
+/// DSL 的拆分形式：头部行 + 实际输出给模型的有效节点列表（供落盘与增量 diff 复用）。
+pub fn dsl_parts(out: &SnapshotOut, include_bounds: bool) -> (String, Vec<crate::store::DslNode>) {
     use std::fmt::Write as _;
-    let mut s = String::with_capacity(out.nodes.len() * 48);
-    let _ = write!(
-        s,
+    let mut header = format!(
         "#s {} | apps: {} | scanned: {}",
         out.snapshot_id,
         out.apps.join(", "),
         out.scanned
     );
     if out.truncated {
-        s.push_str(" | trunc: true");
+        header.push_str(" | trunc: true");
     }
     let prefix = format!("{}:", out.snapshot_id);
+    let mut nodes = Vec::new();
     for el in &out.nodes {
         let short = el.id.strip_prefix(&prefix).unwrap_or(&el.id);
         let acts: Vec<&str> = el
@@ -913,25 +918,159 @@ pub fn format_snapshot_dsl(out: &SnapshotOut, include_bounds: bool) -> String {
         {
             continue;
         }
-        let _ = write!(s, "\n{short} {} \"{}\"", el.role, escape_dsl(&el.name));
+        let mut line = format!("{short} {} \"{}\"", el.role, escape_dsl(&el.name));
         if let Some(v) = &el.value {
-            let _ = write!(s, " =\"{}\"", escape_dsl(v));
+            let _ = write!(line, " =\"{}\"", escape_dsl(v));
         }
         if !el.states.is_empty() {
-            let _ = write!(s, " [{}]", el.states.join(","));
+            let _ = write!(line, " [{}]", el.states.join(","));
         }
         if !acts.is_empty() {
-            let _ = write!(s, " act:{}", acts.join(","));
+            let _ = write!(line, " act:{}", acts.join(","));
         }
         if !el.shortcuts.is_empty() {
             let keys: Vec<&str> = el.shortcuts.iter().map(|sc| sc.key.as_str()).collect();
-            let _ = write!(s, " key:{}", keys.join(","));
+            let _ = write!(line, " key:{}", keys.join(","));
         }
         if include_bounds && let Some(b) = el.bbox {
-            let _ = write!(s, " @{},{},{},{}", b.x, b.y, b.width, b.height);
+            let _ = write!(line, " @{},{},{},{}", b.x, b.y, b.width, b.height);
         }
+        nodes.push(crate::store::DslNode {
+            short_id: short.to_string(),
+            line,
+            role: el.role.clone(),
+            name: el.name.clone(),
+        });
+    }
+    (header, nodes)
+}
+
+/// 头部 + 节点行拼成完整 DSL 文本。
+pub fn assemble_dsl(header: &str, nodes: &[crate::store::DslNode]) -> String {
+    let mut s = String::with_capacity(header.len() + nodes.len() * 48 + 1);
+    s.push_str(header);
+    for n in nodes {
+        s.push('\n');
+        s.push_str(&n.line);
     }
     s
+}
+
+/// 增量 diff：以短 id 为键对比前后两次 DSL 有效节点。
+/// `+` 新增、`-` 删除（只留 id/role/name）、`~` 渲染行有变化；无变化时单行说明。
+/// 变更行数超过当前节点数的 70% 视为界面大改（切窗口/标签页），回退输出全量 DSL。
+pub fn format_snapshot_diff(
+    prev: &[crate::store::DslNode],
+    curr: &[crate::store::DslNode],
+    prev_id: &str,
+    curr_id: &str,
+    full_dsl: &str,
+) -> String {
+    let prev_map: HashMap<&str, &crate::store::DslNode> =
+        prev.iter().map(|n| (n.short_id.as_str(), n)).collect();
+    let curr_map: HashMap<&str, &crate::store::DslNode> =
+        curr.iter().map(|n| (n.short_id.as_str(), n)).collect();
+    let (mut added, mut removed, mut changed) = (0usize, 0usize, 0usize);
+    let mut lines: Vec<String> = Vec::new();
+    for n in curr {
+        match prev_map.get(n.short_id.as_str()) {
+            None => {
+                added += 1;
+                lines.push(format!("+ {}", n.line));
+            }
+            Some(p) if p.line != n.line => {
+                changed += 1;
+                lines.push(format!("~ {}", n.line));
+            }
+            Some(_) => {}
+        }
+    }
+    for p in prev {
+        if !curr_map.contains_key(p.short_id.as_str()) {
+            removed += 1;
+            lines.push(format!(
+                "- {} {} \"{}\"",
+                p.short_id,
+                p.role,
+                escape_dsl(&p.name)
+            ));
+        }
+    }
+    let total = added + removed + changed;
+    if total == 0 {
+        return format!("#diff {prev_id} -> {curr_id} | no change");
+    }
+    if total * 10 > curr.len() * 7 {
+        return mark_fallback(full_dsl, "full");
+    }
+    let mut s = format!("#diff {prev_id} -> {curr_id} | +{added} -{removed} ~{changed}");
+    for l in &lines {
+        s.push('\n');
+        s.push_str(l);
+    }
+    s
+}
+
+/// 在全量 DSL 的首行追加 `| fallback: <tag>` 标记。
+pub fn mark_fallback(dsl: &str, tag: &str) -> String {
+    match dsl.split_once('\n') {
+        Some((h, rest)) => format!("{h} | fallback: {tag}\n{rest}"),
+        None => format!("{dsl} | fallback: {tag}"),
+    }
+}
+
+/// 执行类工具（ui_click/ui_set_text/key/type_text）成功后的自动 diff。
+/// 等待渲染稳定 → 抓新快照（基准只含单个应用时限定该应用提速）→ 落盘 → 生成 #diff。
+/// 无基准（prev_id 为 None）时什么都不做；任何失败只返回 `diff_error: …` 附注，
+/// 绝不让已成功的动作变成工具报错。
+pub async fn post_action_diff(prev_id: Option<String>, wait_ms: u64) -> Option<String> {
+    let pid = prev_id?;
+    let prev = match crate::store::load_dsl(&pid) {
+        Ok(p) => p,
+        Err(e) => return Some(format!("diff_error: {e:#}")),
+    };
+    crate::util::sleep_ms(wait_ms.min(1000)).await;
+    let opts = SnapshotOpts {
+        app: if prev.apps.len() == 1 {
+            Some(prev.apps[0].clone())
+        } else {
+            None
+        },
+        ..Default::default()
+    };
+    let pulled = async {
+        let c = A11yClient::connect().await?;
+        let (out, map) = c.snapshot(&opts).await?;
+        crate::store::save_snapshot(&out.snapshot_id, &map)?;
+        let (header, nodes) = dsl_parts(&out, false);
+        let full = assemble_dsl(&header, &nodes);
+        let curr = crate::store::DslSnapshot {
+            apps: out.apps.clone(),
+            nodes,
+        };
+        crate::store::save_dsl(&out.snapshot_id, &curr)?;
+        Ok::<_, anyhow::Error>(format_snapshot_diff(
+            &prev.nodes,
+            &curr.nodes,
+            &pid,
+            &out.snapshot_id,
+            &full,
+        ))
+    }
+    .await;
+    match pulled {
+        Ok(text) => Some(text),
+        Err(e) => Some(format!("diff_error: {e:#}")),
+    }
+}
+
+/// 合并执行摘要与 diff：正常 diff 空一行拼接；diff_error 直接在末尾附一行；无 diff 原样返回。
+pub fn merge_action_output(summary: &str, diff: Option<&str>) -> String {
+    match diff {
+        None => summary.to_string(),
+        Some(d) if d.starts_with("diff_error") => format!("{summary}\n{d}"),
+        Some(d) => format!("{summary}\n\n{d}"),
+    }
 }
 
 /// 动作名是否有效：过滤空串与 GTK 占位垃圾（如 ";;"），只认含字母数字的。
@@ -1080,6 +1219,94 @@ mod tests {
     fn app_label_fallback() {
         assert_eq!(app_label(""), "(未命名)");
         assert_eq!(app_label("firefox"), "firefox");
+    }
+
+    fn dn(id: &str, role: &str, name: &str) -> crate::store::DslNode {
+        crate::store::DslNode {
+            short_id: id.to_string(),
+            line: format!("{id} {role} \"{}\"", escape_dsl(name)),
+            role: role.to_string(),
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn diff_no_change() {
+        let a = vec![dn("a1/0", "frame", "W")];
+        assert_eq!(
+            format_snapshot_diff(&a, &a, "s1", "s2", "FULL"),
+            "#diff s1 -> s2 | no change"
+        );
+    }
+
+    #[test]
+    fn diff_add_remove_change() {
+        // 10 个稳定节点垫底，保证变更占比不触发 70% 回退
+        let stable: Vec<_> = (0..10)
+            .map(|i| dn(&format!("a1/{i}"), "panel", "p"))
+            .collect();
+        let mut prev = stable.clone();
+        prev.push(dn("a1/del", "button", "旧按钮"));
+        let mut curr = stable;
+        curr[5].line.push_str(" [focused]"); // 渲染行变化 → ~
+        curr.push(dn("a1/new", "button", "新按钮")); // → +
+        let out = format_snapshot_diff(&prev, &curr, "s1", "s2", "FULL");
+        let head = out.lines().next().unwrap();
+        assert_eq!(head, "#diff s1 -> s2 | +1 -1 ~1");
+        assert!(out.contains("+ a1/new button \"新按钮\""));
+        assert!(out.contains("- a1/del button \"旧按钮\""));
+        assert!(out.contains("~ a1/5 panel \"p\" [focused]"));
+        assert_eq!(out.lines().count(), 4);
+    }
+
+    #[test]
+    fn diff_fallback_full_on_big_change() {
+        let prev = vec![dn("a9/0", "frame", "别的窗口")];
+        let curr: Vec<_> = (0..10)
+            .map(|i| dn(&format!("a1/{i}"), "panel", "p"))
+            .collect();
+        let full = "#s s2 | apps: x | scanned: 10\na1/0 panel \"p\"";
+        let out = format_snapshot_diff(&prev, &curr, "s1", "s2", full);
+        assert_eq!(
+            out,
+            "#s s2 | apps: x | scanned: 10 | fallback: full\na1/0 panel \"p\""
+        );
+    }
+
+    #[test]
+    fn fallback_marker() {
+        assert_eq!(
+            mark_fallback("#s x | scanned: 1\nline", "missing_prev"),
+            "#s x | scanned: 1 | fallback: missing_prev\nline"
+        );
+        assert_eq!(mark_fallback("#s x", "full"), "#s x | fallback: full");
+    }
+
+    #[test]
+    fn merge_output() {
+        assert_eq!(merge_action_output("{\"ok\":true}", None), "{\"ok\":true}");
+        assert_eq!(
+            merge_action_output("{\"ok\":true}", Some("#diff a -> b | no change")),
+            "{\"ok\":true}\n\n#diff a -> b | no change"
+        );
+        assert_eq!(
+            merge_action_output("{\"ok\":true}", Some("diff_error: 快照过期")),
+            "{\"ok\":true}\ndiff_error: 快照过期"
+        );
+    }
+
+    /// return_diff=false（prev_id=None）时不触发任何快照/总线访问
+    #[tokio::test]
+    async fn post_diff_none_is_noop() {
+        assert!(post_action_diff(None, 0).await.is_none());
+    }
+
+    /// 基准快照不存在/过期时只附 diff_error，不报错（CI 无总线也能跑：load 先失败）
+    #[tokio::test]
+    async fn post_diff_missing_prev_notes_error() {
+        let out = post_action_diff(Some("s1-2-3".to_string()), 0).await;
+        let out = out.expect("应有 diff_error 附注");
+        assert!(out.starts_with("diff_error:"), "实际: {out}");
     }
 
     /// 回归：max_nodes 截断时 apps 列表曾为空（break 'apps 跳过了推送）。
