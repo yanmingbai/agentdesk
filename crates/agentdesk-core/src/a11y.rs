@@ -882,12 +882,17 @@ fn normalize_keybinding(kb: &str) -> String {
 /// 完全无信息的节点（无名、无值、无有效动作、无快捷键、无状态）不输出，
 /// 但仍在落盘映射里，不影响解析。
 pub fn format_snapshot_dsl(out: &SnapshotOut, include_bounds: bool) -> String {
-    let (header, nodes) = dsl_parts(out, include_bounds);
+    let (header, nodes) = dsl_parts(out, include_bounds, None);
     assemble_dsl(&header, &nodes)
 }
 
 /// DSL 的拆分形式：头部行 + 实际输出给模型的有效节点列表（供落盘与增量 diff 复用）。
-pub fn dsl_parts(out: &SnapshotOut, include_bounds: bool) -> (String, Vec<crate::store::DslNode>) {
+/// `scope_note` 附在头行（如 "scope: focused"）；有效节点 ≤3 时头行追加 a11y_sparse 提示。
+pub fn dsl_parts(
+    out: &SnapshotOut,
+    include_bounds: bool,
+    scope_note: Option<&str>,
+) -> (String, Vec<crate::store::DslNode>) {
     use std::fmt::Write as _;
     let mut header = format!(
         "#s {} | apps: {} | scanned: {}",
@@ -898,9 +903,12 @@ pub fn dsl_parts(out: &SnapshotOut, include_bounds: bool) -> (String, Vec<crate:
     if out.truncated {
         header.push_str(" | trunc: true");
     }
+    if let Some(sn) = scope_note {
+        let _ = write!(header, " | {sn}");
+    }
     let prefix = format!("{}:", out.snapshot_id);
     let mut nodes = Vec::new();
-    for el in &out.nodes {
+    for (i, el) in out.nodes.iter().enumerate() {
         let short = el.id.strip_prefix(&prefix).unwrap_or(&el.id);
         let acts: Vec<&str> = el
             .actions
@@ -919,6 +927,12 @@ pub fn dsl_parts(out: &SnapshotOut, include_bounds: bool) -> (String, Vec<crate:
             continue;
         }
         let mut line = format!("{short} {} \"{}\"", el.role, escape_dsl(&el.name));
+        if !named
+            && needs_label(&el.role)
+            && let Some(label) = sibling_label(&out.nodes, i)
+        {
+            let _ = write!(line, " label:\"{}\"", escape_dsl(&label));
+        }
         if let Some(v) = &el.value {
             let _ = write!(line, " =\"{}\"", escape_dsl(v));
         }
@@ -942,7 +956,29 @@ pub fn dsl_parts(out: &SnapshotOut, include_bounds: bool) -> (String, Vec<crate:
             name: el.name.clone(),
         });
     }
+    if nodes.len() <= 3 {
+        header.push_str(" | a11y_sparse: true hint: use screenshot");
+    }
     (header, nodes)
+}
+
+/// 无名时值得关联紧邻 label 的输入类角色。
+fn needs_label(role: &str) -> bool {
+    matches!(role, "entry" | "text" | "combo box" | "password text")
+}
+
+/// 为无名输入类节点找同父兄弟中最近的 label/static 文本（先前向、后后向）。
+/// 只用于渲染提示，不改写节点 name（观测绑定校验仍按原始 name 比对）。
+fn sibling_label(nodes: &[Element], idx: usize) -> Option<String> {
+    let parent = nodes[idx].id.rsplit_once('/')?.0;
+    let candidate =
+        |e: &Element| matches!(e.role.as_str(), "label" | "static") && !e.name.trim().is_empty();
+    let sibling = |e: &Element| e.id.rsplit_once('/').is_some_and(|(p, _)| p == parent);
+    let hit = (0..idx)
+        .rev()
+        .find(|&j| sibling(&nodes[j]) && candidate(&nodes[j]))
+        .or_else(|| (idx + 1..nodes.len()).find(|&j| sibling(&nodes[j]) && candidate(&nodes[j])))?;
+    Some(nodes[hit].name.chars().take(80).collect())
 }
 
 /// 头部 + 节点行拼成完整 DSL 文本。
@@ -1020,16 +1056,25 @@ pub fn mark_fallback(dsl: &str, tag: &str) -> String {
 }
 
 /// 执行类工具（ui_click/ui_set_text/key/type_text）成功后的自动 diff。
-/// 等待渲染稳定 → 抓新快照（基准只含单个应用时限定该应用提速）→ 落盘 → 生成 #diff。
+/// `wait_stable=true`（默认）时做轻量稳定轮询：初始等 40ms，之后每 60ms 采样一次
+/// 目标应用（基准快照仅含单应用时限定该应用）的 DSL 行集合，「相比基准已变化且
+/// 连续两次采样一致」即提前停止；`expect_text` 传入时改为「快照包含该文本」即停。
+/// `max_wait_ms` 为等待上限（钳 ≤1000），超时用最后一次采样正常出 diff（可能 no change）。
+/// `wait_stable=false` 走固定 sleep(max_wait_ms) 后单次采样。
 /// 无基准（prev_id 为 None）时什么都不做；任何失败只返回 `diff_error: …` 附注，
 /// 绝不让已成功的动作变成工具报错。
-pub async fn post_action_diff(prev_id: Option<String>, wait_ms: u64) -> Option<String> {
+pub async fn post_action_diff(
+    prev_id: Option<String>,
+    max_wait_ms: u64,
+    wait_stable: bool,
+    expect_text: Option<&str>,
+) -> Option<String> {
     let pid = prev_id?;
     let prev = match crate::store::load_dsl(&pid) {
         Ok(p) => p,
         Err(e) => return Some(format!("diff_error: {e:#}")),
     };
-    crate::util::sleep_ms(wait_ms.min(1000)).await;
+    let max_wait = max_wait_ms.min(1000);
     let opts = SnapshotOpts {
         app: if prev.apps.len() == 1 {
             Some(prev.apps[0].clone())
@@ -1038,11 +1083,33 @@ pub async fn post_action_diff(prev_id: Option<String>, wait_ms: u64) -> Option<S
         },
         ..Default::default()
     };
+    let prev_sig = lines_signature(&prev.nodes);
     let pulled = async {
         let c = A11yClient::connect().await?;
-        let (out, map) = c.snapshot(&opts).await?;
+        crate::util::sleep_ms(if wait_stable { 40 } else { max_wait }).await;
+        let start = std::time::Instant::now();
+        let mut last_sig: Option<String> = None;
+        let (mut out, mut map) = c.snapshot(&opts).await?;
+        loop {
+            let (_, nodes) = dsl_parts(&out, false, None);
+            let sig = lines_signature(&nodes);
+            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if stable_stop(
+                expect_text,
+                &sig,
+                &prev_sig,
+                last_sig.as_deref(),
+                elapsed,
+                max_wait,
+            ) {
+                break;
+            }
+            last_sig = Some(sig);
+            crate::util::sleep_ms(60).await;
+            (out, map) = c.snapshot(&opts).await?;
+        }
         crate::store::save_snapshot(&out.snapshot_id, &map)?;
-        let (header, nodes) = dsl_parts(&out, false);
+        let (header, nodes) = dsl_parts(&out, false, None);
         let full = assemble_dsl(&header, &nodes);
         let curr = crate::store::DslSnapshot {
             apps: out.apps.clone(),
@@ -1062,6 +1129,32 @@ pub async fn post_action_diff(prev_id: Option<String>, wait_ms: u64) -> Option<S
         Ok(text) => Some(text),
         Err(e) => Some(format!("diff_error: {e:#}")),
     }
+}
+
+/// 节点行集合的对比签名（稳定轮询用）。
+fn lines_signature(nodes: &[crate::store::DslNode]) -> String {
+    nodes
+        .iter()
+        .map(|n| n.line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 轮询停止判定（纯函数，供单测）：
+/// - 有 expect_text：当前快照文本包含它即停，否则等到超时；
+/// - 无：相比基准已变化且与上一次采样一致即停，或超时停。
+pub fn stable_stop(
+    expect_text: Option<&str>,
+    curr: &str,
+    prev: &str,
+    last: Option<&str>,
+    elapsed_ms: u64,
+    max_wait_ms: u64,
+) -> bool {
+    if let Some(e) = expect_text {
+        return curr.contains(e) || elapsed_ms >= max_wait_ms;
+    }
+    (curr != prev && Some(curr) == last) || elapsed_ms >= max_wait_ms
 }
 
 /// 合并执行摘要与 diff：正常 diff 空一行拼接；diff_error 直接在末尾附一行；无 diff 原样返回。
@@ -1196,19 +1289,21 @@ mod tests {
             action: "<Alt>F;".to_string(),
             key: "alt+f".to_string(),
         }];
+        let button = el("s1-1:a5/1", "push button", "确定");
         let out = SnapshotOut {
             snapshot_id: "s1-1".to_string(),
             apps: vec!["clash-verge".to_string(), "firefox".to_string()],
             scanned: 5,
             truncated: true,
-            nodes: vec![frame, junk, entry, menu],
+            nodes: vec![frame, junk, entry, menu, button],
         };
         assert_eq!(
             format_snapshot_dsl(&out, false),
             "#s s1-1 | apps: clash-verge, firefox | scanned: 5 | trunc: true\n\
              a1/0 frame \"Clash Verge\"\n\
              a2/1 entry \"地址栏\" =\"第一行\\n\\\"引号\\\"\" [enabled,focused]\n\
-             a5/0 menu \"文件\" act:<Alt>F; key:alt+f"
+             a5/0 menu \"文件\" act:<Alt>F; key:alt+f\n\
+             a5/1 push button \"确定\""
         );
         let with_bounds = format_snapshot_dsl(&out, true);
         assert!(with_bounds.contains("a1/0 frame \"Clash Verge\" @0,0,940,576"));
@@ -1298,15 +1393,113 @@ mod tests {
     /// return_diff=false（prev_id=None）时不触发任何快照/总线访问
     #[tokio::test]
     async fn post_diff_none_is_noop() {
-        assert!(post_action_diff(None, 0).await.is_none());
+        assert!(post_action_diff(None, 0, true, None).await.is_none());
     }
 
     /// 基准快照不存在/过期时只附 diff_error，不报错（CI 无总线也能跑：load 先失败）
     #[tokio::test]
     async fn post_diff_missing_prev_notes_error() {
-        let out = post_action_diff(Some("s1-2-3".to_string()), 0).await;
+        let out = post_action_diff(Some("s1-2-3".to_string()), 0, true, None).await;
         let out = out.expect("应有 diff_error 附注");
         assert!(out.starts_with("diff_error:"), "实际: {out}");
+    }
+
+    #[test]
+    fn label_association() {
+        let label = el("s1-1:a1/0/0", "label", "用户名");
+        let mut entry = el("s1-1:a1/0/1", "entry", "");
+        entry.states = vec!["focused".to_string()];
+        // 不相邻的 label（不同父）不应被关联
+        let far_label = el("s1-1:a1/9/0", "label", "别的");
+        let out = SnapshotOut {
+            snapshot_id: "s1-1".to_string(),
+            apps: vec!["app".to_string()],
+            scanned: 3,
+            truncated: false,
+            nodes: vec![label, entry, far_label, el("s1-1:a1/9/1", "panel", "凑数")],
+        };
+        let (_, nodes) = dsl_parts(&out, false, None);
+        let entry_line = nodes.iter().find(|n| n.short_id == "a1/0/1").unwrap();
+        assert_eq!(
+            entry_line.line,
+            "a1/0/1 entry \"\" label:\"用户名\" [focused]"
+        );
+        assert_eq!(entry_line.name, "", "原始 name 不应被改写");
+        assert!(!entry_line.line.contains("别的"));
+    }
+
+    #[test]
+    fn sparse_marker() {
+        let few = SnapshotOut {
+            snapshot_id: "s1-1".to_string(),
+            apps: vec!["app".to_string()],
+            scanned: 40,
+            truncated: false,
+            nodes: vec![el("s1-1:a1/0", "frame", "W"), el("s1-1:a1/1", "panel", "P")],
+        };
+        let (header, _) = dsl_parts(&few, false, None);
+        assert!(
+            header.ends_with("| a11y_sparse: true hint: use screenshot"),
+            "{header}"
+        );
+        let (header, nodes) = dsl_parts(&few, false, Some("scope: focused"));
+        assert!(
+            header.contains("| scope: focused | a11y_sparse"),
+            "{header}"
+        );
+        assert_eq!(nodes.len(), 2);
+        // >3 个有效节点不触发
+        let many = SnapshotOut {
+            nodes: vec![
+                el("s1-1:a1/0", "frame", "W"),
+                el("s1-1:a1/1", "panel", "P"),
+                el("s1-1:a1/2", "button", "B"),
+                el("s1-1:a1/3", "button", "C"),
+            ],
+            ..few
+        };
+        let (header, _) = dsl_parts(&many, false, None);
+        assert!(!header.contains("a11y_sparse"), "{header}");
+    }
+
+    #[test]
+    fn stable_stop_machine() {
+        // 与基准一致 → 不停（未超时）
+        assert!(!stable_stop(None, "a", "a", Some("a"), 100, 500));
+        // 变了但只采样一次 → 不停
+        assert!(!stable_stop(None, "b", "a", None, 100, 500));
+        // 变了且连续两次一致 → 提前停
+        assert!(stable_stop(None, "b", "a", Some("b"), 160, 500));
+        // 还在变 → 不停
+        assert!(!stable_stop(None, "c", "a", Some("b"), 220, 500));
+        // 超时兜底 → 停
+        assert!(stable_stop(None, "c", "a", Some("b"), 500, 500));
+        assert!(stable_stop(None, "a", "a", Some("a"), 500, 500));
+        // expect_text：命中即停，未命中到超时才停
+        assert!(stable_stop(
+            Some("对话框"),
+            "含对话框的树",
+            "旧树",
+            None,
+            40,
+            500
+        ));
+        assert!(!stable_stop(
+            Some("对话框"),
+            "还没出现",
+            "还没出现",
+            Some("还没出现"),
+            100,
+            500
+        ));
+        assert!(stable_stop(
+            Some("对话框"),
+            "还没出现",
+            "还没出现",
+            None,
+            500,
+            500
+        ));
     }
 
     /// 回归：max_nodes 截断时 apps 列表曾为空（break 'apps 跳过了推送）。

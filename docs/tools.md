@@ -92,9 +92,10 @@ CLI：`agentdesk windows`
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `app` | string | 应用名子串（chrome/qoder/cosmic-files…） |
+| `app` | string | 应用名子串（chrome/qoder/cosmic-files…）；显式传入时忽略 `scope` |
 | `window` | string | 窗口标题子串 |
 | `query` | string | 按名称/角色/内容过滤（不区分大小写） |
+| `scope` | string | `focused`（默认，只扫当前聚焦应用）或 `all`；找不到焦点应用时自动回退全量并在头行标 `| scope: all_fallback`；仅 MCP |
 | `max_nodes` | int | 默认 300 |
 | `max_depth` | int | 默认 14 |
 | `include_unnamed` | bool | 默认 false，包含无名节点 |
@@ -107,11 +108,14 @@ CLI：`agentdesk snapshot --app chrome --query 保存`
 **DSL 返回**（默认，体积约为 JSON 的 1/5）：
 
 ```text
-#s <snapshot_id> | apps: <app1, app2> | scanned: <n>[ | trunc: true]
-<短id> <role> "<name>"[ ="<value>"][ [states,…]][ act:<动作,…>][ key:<快捷键,…>][ @x,y,w,h]
+#s <snapshot_id> | apps: <app1, app2> | scanned: <n>[ | trunc: true][ | scope: focused][ | a11y_sparse: true hint: use screenshot]
+<短id> <role> "<name>"[ label:"<关联标签>"][ ="<value>"][ [states,…]][ act:<动作,…>][ key:<快捷键,…>][ @x,y,w,h]
 ```
 
 - **短 id**：去掉 `<snapshot_id>:` 前缀的路径（如 `a2/0/1`），可直接回传给 ui_click / ui_set_text / ui_focus / highlight——解析时自动配对最近一次落盘快照；完整形式 `<snapshot_id>:<短id>` 同样有效
+- `scope: focused`：本次只扫了当前聚焦应用（默认行为）；跨应用需显式传 `scope: "all"`。`scope: all_fallback` 表示找不到焦点应用、已自动回退全量。注意：焦点判定依赖顶层窗口的 focused/active 状态，GTK 应用（GNOME 系）可用；**COSMIC 桌面与 Chromium 系应用的顶层窗口通常不带该状态**，此时多以 all_fallback 生效，需要收敛请显式传 `app`
+- `label:"…"`：无名输入框（entry/text/combo box/password text）自动关联的同级相邻 label/static 文本；原始 `name` 不改写，观测绑定校验不受影响
+- `a11y_sparse: true`：有效节点 ≤3，界面可能自绘（游戏/Canvas）或未暴露无障碍树，请改用 screenshot 兜底
 - `="…"`：文本内容（换行/引号已转义为 `\n` `\"`）；`[…]`：状态子集；`act:`：有效动作名（空串与 GTK `;;` 占位垃圾已过滤）；`key:`：归一化快捷键（可直接交给 key 工具，见下）；`@`：仅 include_bounds 时输出
 - 完全无信息的节点（无名、无值、无有效动作、无快捷键、无状态）不输出，但仍在落盘映射里可解析
 
@@ -134,7 +138,7 @@ CLI：`agentdesk snapshot --app chrome --query 保存`
 
 ## ui_click
 
-**执行类工具自动 diff**（`ui_click` / `ui_set_text` / `key` / `type_text`，仅 MCP）：动作成功后默认等待 120ms（`diff_wait_ms` 可调，钳制 0–1000）并自动抓一次快照，与最近一次 DSL 快照对比，在原成功摘要后空一行附带 `#diff`（格式见上节）——「操作 → 看结果」合并为一次调用，无需再紧跟 `ui_snapshot`。`return_diff=false` 跳过额外快照（连续盲打或无需观察的中间步骤）。基准只含单个应用时 diff 快照自动限定该应用提速；无基准（此前没有 DSL 快照）时静默跳过；diff 拉取失败只在末尾附一行 `diff_error: …`，不影响已成功的动作。diff 用的新快照正常落盘，其短 id 可直接用于后续 ui_click。
+**执行类工具自动 diff**（`ui_click` / `ui_set_text` / `key` / `type_text`，仅 MCP）：动作成功后默认做**稳定轮询**——初始等 40ms，之后每 60ms 采样一次目标应用（基准快照仅含单应用时限定该应用提速）的 DSL 行集合，「相比基准已变化且连续两次采样一致」即提前结束；`diff_wait_ms`（默认 500，钳 0–1000）是等待上限，超时用最后一次采样正常出 diff（可能 no change）。`wait_stable=false` 退回固定等待。`expect_text`（ui_click/key 暴露，四个工具都接受）传入文本后，轮询提前结束条件改为「快照包含该文本」。随后与原成功摘要空一行拼接 `#diff`（格式见上节）——「操作 → 看结果」合并为一次调用，无需再紧跟 `ui_snapshot`。`return_diff=false` 跳过额外快照（连续盲打或无需观察的中间步骤）。无基准（此前没有 DSL 快照）时静默跳过；diff 拉取失败只在末尾附一行 `diff_error: …`，不影响已成功的动作。diff 用的新快照正常落盘，其短 id 可直接用于后续 ui_click。
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
@@ -142,7 +146,9 @@ CLI：`agentdesk snapshot --app chrome --query 保存`
 | `action` | string | 指定动作名；缺省按 click→press→activate→toggle→open 选择 |
 | `force` | bool | 默认 false；跳过观测绑定校验 |
 | `return_diff` | bool | 默认 true；成功后自动附带 #diff |
-| `diff_wait_ms` | int | 默认 120；执行后等待渲染稳定（0–1000） |
+| `wait_stable` | bool | 默认 true；稳定轮询（false 时固定等待 diff_wait_ms） |
+| `diff_wait_ms` | int | 默认 500；等待上限（0–1000），稳定即提前返回 |
+| `expect_text` | string | 可选断言；快照出现该文本即提前结束轮询 |
 
 执行前做观测绑定校验（见上节）。CLI：`agentdesk click '<element_id>' [--action press] [--force]`（CLI 不带自动 diff）
 
@@ -164,7 +170,8 @@ CLI：`agentdesk focus '<element_id>' [--force]`
 | `paste_key` | string | 粘贴快捷键，默认 `ctrl+v`；终端用 `ctrl+shift+v` |
 | `force` | bool | 默认 false；跳过观测绑定校验 |
 | `return_diff` | bool | 默认 true；成功后自动附带 #diff |
-| `diff_wait_ms` | int | 默认 120；执行后等待渲染稳定（0–1000） |
+| `wait_stable` | bool | 默认 true；稳定轮询（false 时固定等待 diff_wait_ms） |
+| `diff_wait_ms` | int | 默认 500；等待上限（0–1000） |
 
 先试 `EditableText.SetTextContents`，失败则聚焦 + 剪贴板粘贴（自动还原原剪贴板）。
 
@@ -198,7 +205,9 @@ CLI：`agentdesk highlight --element-id '<element_id>' [--text "点这里"] [--d
 | `gap_ms` | int | 多步间隔，默认 800（展开弹层后建议 ≥800） |
 | `dry_run` | bool | 默认 false；只做参数校验并返回执行计划，不注入、不弹权限门 |
 | `return_diff` | bool | 默认 true；成功后自动附带 #diff（连续盲打建议关） |
-| `diff_wait_ms` | int | 默认 120；执行后等待渲染稳定（0–1000） |
+| `wait_stable` | bool | 默认 true；稳定轮询（false 时固定等待 diff_wait_ms） |
+| `diff_wait_ms` | int | 默认 500；等待上限（0–1000） |
+| `expect_text` | string | 可选断言；快照出现该文本即提前结束轮询（仅 key 在文档中列出，四个执行工具均接受） |
 
 可用键名：a-z、0-9、标点、enter/esc/tab/space/backspace/delete/insert/home/end/pageup/pagedown/up/down/left/right/f1-f12/ctrl/shift/alt/super/capslock 等。
 
@@ -215,7 +224,9 @@ dry_run 返回：`{ok:true, dry_run:true, would:{tool:"key", keys, sequences, ga
 | `paste_key` | string | 粘贴快捷键，默认 `ctrl+v` |
 | `dry_run` | bool | 默认 false；只返回将采用的模式、字符数与目标窗口，不注入、不改剪贴板、不弹权限门 |
 | `return_diff` | bool | 默认 true；成功后自动附带 #diff（连续盲打建议关） |
-| `diff_wait_ms` | int | 默认 120；执行后等待渲染稳定（0–1000） |
+| `wait_stable` | bool | 默认 true；稳定轮询（false 时固定等待 diff_wait_ms） |
+| `diff_wait_ms` | int | 默认 500；等待上限（0–1000） |
+| `expect_text` | string | 可选断言；快照出现该文本即提前结束轮询（仅 key 在文档中列出，四个执行工具均接受） |
 
 auto：ASCII 且 ≤40 字符 → 按键（自动临时切 fcitx5 英文键盘）；否则 → 剪贴板粘贴并还原。
 

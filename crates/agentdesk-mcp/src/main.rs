@@ -56,11 +56,14 @@ fn get_bool(v: &Value, k: &str) -> Option<bool> {
     v.get(k).and_then(|x| x.as_bool())
 }
 
-/// 执行类工具的自动 diff 参数：return_diff 默认 true，diff_wait_ms 默认 120、钳制 0–1000。
-fn diff_params(args: &Value) -> (bool, u64) {
+/// 执行类工具的自动 diff 参数：return_diff 默认 true；diff_wait_ms 为稳定轮询等待上限
+/// （默认 500、钳制 0–1000）；wait_stable 默认 true；expect_text 仅 ui_click/key 暴露。
+fn diff_params(args: &Value) -> (bool, u64, bool, Option<String>) {
     (
         get_bool(args, "return_diff").unwrap_or(true),
-        get_u64(args, "diff_wait_ms").unwrap_or(120).min(1000),
+        get_u64(args, "diff_wait_ms").unwrap_or(500).min(1000),
+        get_bool(args, "wait_stable").unwrap_or(true),
+        get_str(args, "expect_text").filter(|s| !s.is_empty()),
     )
 }
 
@@ -197,7 +200,7 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
             Ok(ToolOutput::json(serde_json::to_value(c.windows().await?)?))
         }
         "ui_snapshot" => {
-            let opts = SnapshotOpts {
+            let mut opts = SnapshotOpts {
                 app: get_str(args, "app"),
                 window: get_str(args, "window"),
                 query: get_str(args, "query"),
@@ -207,10 +210,34 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 max_depth: get_u64(args, "max_depth").map(|v| v as u32).unwrap_or(14),
                 include_unnamed: get_bool(args, "include_unnamed").unwrap_or(false),
             };
+            let scope = get_str(args, "scope").unwrap_or_else(|| "focused".into());
+            if !matches!(scope.as_str(), "focused" | "all") {
+                bail!("未知 scope: {scope}（支持 focused/all）");
+            }
             let format = get_str(args, "format").unwrap_or_else(|| "dsl".into());
             let include_bounds = get_bool(args, "include_bounds").unwrap_or(false);
             let diff_from = get_str(args, "diff_from").filter(|s| !s.is_empty());
             let c = A11yClient::connect().await?;
+            // 默认聚焦收敛：未显式指定 app 时只扫当前聚焦应用；找不到焦点则回退全量
+            let mut scope_note: Option<String> = None;
+            if opts.app.is_none() && scope == "focused" {
+                let focused = c
+                    .windows()
+                    .await
+                    .ok()
+                    .and_then(|ws| {
+                        ws.into_iter()
+                            .find_map(|a| a.windows.iter().any(|w| w.focused).then_some(a.app))
+                    })
+                    .filter(|name| !name.trim().is_empty());
+                match focused {
+                    Some(app) => {
+                        opts.app = Some(app);
+                        scope_note = Some("scope: focused".to_string());
+                    }
+                    None => scope_note = Some("scope: all_fallback".to_string()),
+                }
+            }
             let (out, map) = c.snapshot(&opts).await?;
             // diff 目标必须在本次快照落盘前解析，否则 "latest" 会指向自己
             let prev_id = match diff_from.as_deref() {
@@ -221,7 +248,11 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
             store::save_snapshot(&out.snapshot_id, &map)?;
             match format.as_str() {
                 "dsl" => {
-                    let (header, dnodes) = agentdesk_core::a11y::dsl_parts(&out, include_bounds);
+                    let (header, dnodes) = agentdesk_core::a11y::dsl_parts(
+                        &out,
+                        include_bounds,
+                        scope_note.as_deref(),
+                    );
                     let full = agentdesk_core::a11y::assemble_dsl(&header, &dnodes);
                     let _ = store::save_dsl(
                         &out.snapshot_id,
@@ -253,7 +284,7 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
             let element_id = require_str(args, "element_id")?;
             gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
-            let (return_diff, diff_wait) = diff_params(args);
+            let (return_diff, diff_wait, wait_stable, expect_text) = diff_params(args);
             let prev_id = diff_base(return_diff);
             let c = A11yClient::connect().await?;
             let force = get_bool(args, "force").unwrap_or(false);
@@ -266,7 +297,13 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 "action": performed
             })
             .to_string();
-            let diff = agentdesk_core::a11y::post_action_diff(prev_id, diff_wait).await;
+            let diff = agentdesk_core::a11y::post_action_diff(
+                prev_id,
+                diff_wait,
+                wait_stable,
+                expect_text.as_deref(),
+            )
+            .await;
             Ok(ToolOutput::text(agentdesk_core::a11y::merge_action_output(
                 &summary,
                 diff.as_deref(),
@@ -290,7 +327,7 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
             let text = require_str(args, "text")?;
             gate::ensure_not_stopped()?;
             let entry = store::resolve_element(&element_id)?;
-            let (return_diff, diff_wait) = diff_params(args);
+            let (return_diff, diff_wait, wait_stable, expect_text) = diff_params(args);
             let prev_id = diff_base(return_diff);
             let c = A11yClient::connect().await?;
             let force = get_bool(args, "force").unwrap_or(false);
@@ -311,7 +348,13 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 })
             }
             .to_string();
-            let diff = agentdesk_core::a11y::post_action_diff(prev_id, diff_wait).await;
+            let diff = agentdesk_core::a11y::post_action_diff(
+                prev_id,
+                diff_wait,
+                wait_stable,
+                expect_text.as_deref(),
+            )
+            .await;
             Ok(ToolOutput::text(agentdesk_core::a11y::merge_action_output(
                 &summary,
                 diff.as_deref(),
@@ -335,11 +378,17 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 }))
                 .await);
             }
-            let (return_diff, diff_wait) = diff_params(args);
+            let (return_diff, diff_wait, wait_stable, expect_text) = diff_params(args);
             let prev_id = diff_base(return_diff);
             let sent = input::send_sequence(&combos, gap).await?;
             let summary = json!({"ok": true, "sent": combos, "sequences": sent}).to_string();
-            let diff = agentdesk_core::a11y::post_action_diff(prev_id, diff_wait).await;
+            let diff = agentdesk_core::a11y::post_action_diff(
+                prev_id,
+                diff_wait,
+                wait_stable,
+                expect_text.as_deref(),
+            )
+            .await;
             Ok(ToolOutput::text(agentdesk_core::a11y::merge_action_output(
                 &summary,
                 diff.as_deref(),
@@ -360,11 +409,17 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 }))
                 .await);
             }
-            let (return_diff, diff_wait) = diff_params(args);
+            let (return_diff, diff_wait, wait_stable, expect_text) = diff_params(args);
             let prev_id = diff_base(return_diff);
             let outcome = input::type_text(&text, &mode, paste_key.as_deref()).await?;
             let summary = serde_json::to_value(&outcome)?.to_string();
-            let diff = agentdesk_core::a11y::post_action_diff(prev_id, diff_wait).await;
+            let diff = agentdesk_core::a11y::post_action_diff(
+                prev_id,
+                diff_wait,
+                wait_stable,
+                expect_text.as_deref(),
+            )
+            .await;
             Ok(ToolOutput::text(agentdesk_core::a11y::merge_action_output(
                 &summary,
                 diff.as_deref(),
@@ -634,11 +689,12 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "ui_snapshot",
-            "description": "读取无障碍 UI 树（AT-SPI）。默认返回紧凑 DSL 文本（比 JSON 省约 5 倍 token）：首行 `#s <snapshot_id> | apps: … | scanned: …[ | trunc: true]`，之后每节点一行 `<短id> <role> \"<name>\"[ =\"<value>\"][ [states…]][ act:<动作…>][ key:<快捷键…>][ @x,y,w,h]`。短 id（如 a2/0/1）可直接回传给 ui_click / ui_set_text / ui_focus / highlight，自动配对最近一次快照。带 key: 的菜单项可直接用 key 工具发送快捷键，跳过二次 snapshot。先用 windows 或 app 参数限定范围；query 直接检索目标文本。连续操作时传 diff_from（\"latest\" 或指定 snapshot_id）只返回变化行：`+` 新增、`-` 删除、`~` 属性变化，首行 `#diff … | +a -r ~m`；无变化返回 no change；旧快照缺失/过期或变更超 70% 时自动回退全量 DSL（首行标 fallback）。format=json 返回完整结构（调试用，不支持 diff），include_bounds=true 时 DSL 行尾附 @x,y,w,h 坐标。",
+            "description": "读取无障碍 UI 树（AT-SPI）。默认 scope=focused 只扫当前聚焦应用（头行标 `| scope: focused`；找不到焦点应用时回退全量并标 `| scope: all_fallback`），跨应用时显式传 scope=all；显式传 app 时按 app 过滤、忽略 scope。默认返回紧凑 DSL 文本（比 JSON 省约 5 倍 token）：首行 `#s <snapshot_id> | apps: … | scanned: …[ | trunc: true]`，之后每节点一行 `<短id> <role> \"<name>\"[ label:\"<关联标签>\"][ =\"<value>\"][ [states…]][ act:<动作…>][ key:<快捷键…>][ @x,y,w,h]`。无名输入框会自动关联同级相邻 label/static 的文本（label: 后缀，原 name 不变）。有效节点 ≤3 时头行标 `| a11y_sparse: true hint: use screenshot`（自绘界面/游戏请改用 screenshot）。短 id（如 a2/0/1）可直接回传给 ui_click / ui_set_text / ui_focus / highlight，自动配对最近一次快照。带 key: 的菜单项可直接用 key 工具发送快捷键，跳过二次 snapshot。连续操作时传 diff_from（\"latest\" 或指定 snapshot_id）只返回变化行：`+` 新增、`-` 删除、`~` 属性变化，首行 `#diff … | +a -r ~m`；无变化返回 no change；旧快照缺失/过期或变更超 70% 时自动回退全量 DSL（首行标 fallback）。format=json 返回完整结构（调试用，不支持 diff），include_bounds=true 时 DSL 行尾附 @x,y,w,h 坐标。",
             "inputSchema": {"type":"object","properties":{
-                "app":{"type":"string","description":"应用名子串，如 chrome / qoder / cosmic-files"},
+                "app":{"type":"string","description":"应用名子串，如 chrome / qoder / cosmic-files；显式传入时忽略 scope"},
                 "window":{"type":"string","description":"窗口标题子串"},
                 "query":{"type":"string","description":"按名称/角色/内容过滤（不区分大小写）"},
+                "scope":{"type":"string","enum":["focused","all"],"default":"focused","description":"focused=只扫当前聚焦应用（默认），all=扫全部应用"},
                 "max_nodes":{"type":"integer","default":300},
                 "max_depth":{"type":"integer","default":14},
                 "include_unnamed":{"type":"boolean","default":false},
@@ -649,25 +705,29 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "ui_click",
-            "description": "对 ui_snapshot 返回的元素执行动作（默认 click/press/activate 优先）。不依赖鼠标坐标，Wayland 下最可靠。执行前会做观测绑定校验：元素当前的名称/角色与快照不一致则拒绝，需重新 ui_snapshot。成功后默认等待 120ms 并自动附带界面变化 #diff（对比最近一次快照），无需再紧跟一次 ui_snapshot；连续盲操作可传 return_diff=false 跳过。",
+            "description": "对 ui_snapshot 返回的元素执行动作（默认 click/press/activate 优先）。不依赖鼠标坐标，Wayland 下最可靠。执行前会做观测绑定校验：元素当前的名称/角色与快照不一致则拒绝，需重新 ui_snapshot。成功后默认做稳定轮询（初始 40ms、每 60ms 采样，界面稳定即返回，上限 diff_wait_ms=500ms）并自动附带界面变化 #diff（对比最近一次快照），无需再紧跟一次 ui_snapshot；连续盲操作可传 return_diff=false 跳过。可传 expect_text 断言（快照出现该文本即提前结束轮询）。",
             "inputSchema": {"type":"object","properties":{
                 "element_id":{"type":"string","description":"如 s1712345678-1234:a2/0/1，或 DSL 短路径 a2/0/1（自动配对最近一次快照）"},
                 "action":{"type":"string","description":"指定动作名；缺省按 click/press/activate 顺序选择"},
                 "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验（元素名称本身动态变化时用）"},
                 "return_diff":{"type":"boolean","default":true,"description":"成功后自动附带 #diff；false 跳过额外快照"},
-                "diff_wait_ms":{"type":"integer","default":120,"description":"执行后等待 UI 渲染稳定的毫秒数（0–1000）"}
+                "wait_stable":{"type":"boolean","default":true,"description":"true=稳定轮询（40ms 起每 60ms 采样，界面稳定即提前结束）；false=固定等待 diff_wait_ms"},
+                "diff_wait_ms":{"type":"integer","default":500,"description":"等待上限毫秒数（0–1000）；稳定轮询下通常远早于上限返回"},
+                "expect_text":{"type":"string","description":"可选断言：快照出现该文本即提前结束轮询（超时不报错，正常返回当前 diff）"}
             },"required":["element_id"]}
         }),
         json!({
             "name": "ui_set_text",
-            "description": "向输入控件写文本：优先无障碍 EditableText.SetTextContents，失败自动回退为聚焦+剪贴板粘贴（支持中文）。执行前会做观测绑定校验，不一致则拒绝并提示重新 ui_snapshot。成功后默认等待 120ms 并自动附带界面变化 #diff（return_diff=false 可跳过）。",
+            "description": "向输入控件写文本：优先无障碍 EditableText.SetTextContents，失败自动回退为聚焦+剪贴板粘贴（支持中文）。执行前会做观测绑定校验，不一致则拒绝并提示重新 ui_snapshot。成功后默认做稳定轮询（≤500ms，界面稳定即返回）并自动附带界面变化 #diff（return_diff=false 可跳过）。",
             "inputSchema": {"type":"object","properties":{
                 "element_id":{"type":"string"},
                 "text":{"type":"string"},
                 "paste_key":{"type":"string","description":"粘贴快捷键，终端窗口用 ctrl+shift+v，默认 ctrl+v"},
                 "force":{"type":"boolean","default":false,"description":"跳过观测绑定校验"},
                 "return_diff":{"type":"boolean","default":true,"description":"成功后自动附带 #diff；false 跳过额外快照"},
-                "diff_wait_ms":{"type":"integer","default":120,"description":"执行后等待 UI 渲染稳定的毫秒数（0–1000）"}
+                "wait_stable":{"type":"boolean","default":true,"description":"true=稳定轮询（40ms 起每 60ms 采样，界面稳定即提前结束）；false=固定等待 diff_wait_ms"},
+                "diff_wait_ms":{"type":"integer","default":500,"description":"等待上限毫秒数（0–1000）；稳定轮询下通常远早于上限返回"},
+                "expect_text":{"type":"string","description":"可选断言：快照出现该文本即提前结束轮询（超时不报错，正常返回当前 diff）"}
             },"required":["element_id","text"]}
         }),
         json!({
@@ -680,25 +740,29 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "key",
-            "description": "发送键盘组合键（uinput 内核级，Wayland 可靠）：keys 可为单个 \"ctrl+v\" 或数组 [\"ctrl+l\",\"enter\"]，gap_ms 为步骤间隔（展开弹层后建议 ≥800ms）。dry_run=true 时只校验并返回将发送的按键与目标窗口，不注入、不弹权限门。成功后默认等待 120ms 并自动附带界面变化 #diff（return_diff=false 可跳过；连续盲打建议关）。",
+            "description": "发送键盘组合键（uinput 内核级，Wayland 可靠）：keys 可为单个 \"ctrl+v\" 或数组 [\"ctrl+l\",\"enter\"]，gap_ms 为步骤间隔（展开弹层后建议 ≥800ms）。dry_run=true 时只校验并返回将发送的按键与目标窗口，不注入、不弹权限门。成功后默认做稳定轮询（≤500ms，界面稳定即返回）并自动附带界面变化 #diff（return_diff=false 可跳过；连续盲打建议关）。",
             "inputSchema": {"type":"object","properties":{
                 "keys":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
                 "gap_ms":{"type":"integer","default":800},
                 "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不弹权限门"},
                 "return_diff":{"type":"boolean","default":true,"description":"成功后自动附带 #diff；false 跳过额外快照"},
-                "diff_wait_ms":{"type":"integer","default":120,"description":"执行后等待 UI 渲染稳定的毫秒数（0–1000）"}
+                "wait_stable":{"type":"boolean","default":true,"description":"true=稳定轮询（40ms 起每 60ms 采样，界面稳定即提前结束）；false=固定等待 diff_wait_ms"},
+                "diff_wait_ms":{"type":"integer","default":500,"description":"等待上限毫秒数（0–1000）；稳定轮询下通常远早于上限返回"},
+                "expect_text":{"type":"string","description":"可选断言：快照出现该文本即提前结束轮询（超时不报错，正常返回当前 diff）"}
             },"required":["keys"]}
         }),
         json!({
             "name": "type_text",
-            "description": "输入文本 keyboard type：mode=auto 时短 ASCII 走按键、其余（含中文）走剪贴板+粘贴并自动还原剪贴板；可直接用 keys 模式强制按键。dry_run=true 时只返回将采用的模式、字符数与目标窗口，不注入、不改剪贴板、不弹权限门。成功后默认等待 120ms 并自动附带界面变化 #diff（return_diff=false 可跳过；连续盲打建议关）。",
+            "description": "输入文本 keyboard type：mode=auto 时短 ASCII 走按键、其余（含中文）走剪贴板+粘贴并自动还原剪贴板；可直接用 keys 模式强制按键。dry_run=true 时只返回将采用的模式、字符数与目标窗口，不注入、不改剪贴板、不弹权限门。成功后默认做稳定轮询（≤500ms，界面稳定即返回）并自动附带界面变化 #diff（return_diff=false 可跳过；连续盲打建议关）。",
             "inputSchema": {"type":"object","properties":{
                 "text":{"type":"string"},
                 "mode":{"type":"string","enum":["auto","keys","paste"],"default":"auto"},
                 "paste_key":{"type":"string","default":"ctrl+v"},
                 "dry_run":{"type":"boolean","default":false,"description":"只做参数校验并返回执行计划，不注入事件、不改剪贴板、不弹权限门"},
                 "return_diff":{"type":"boolean","default":true,"description":"成功后自动附带 #diff；false 跳过额外快照"},
-                "diff_wait_ms":{"type":"integer","default":120,"description":"执行后等待 UI 渲染稳定的毫秒数（0–1000）"}
+                "wait_stable":{"type":"boolean","default":true,"description":"true=稳定轮询（40ms 起每 60ms 采样，界面稳定即提前结束）；false=固定等待 diff_wait_ms"},
+                "diff_wait_ms":{"type":"integer","default":500,"description":"等待上限毫秒数（0–1000）；稳定轮询下通常远早于上限返回"},
+                "expect_text":{"type":"string","description":"可选断言：快照出现该文本即提前结束轮询（超时不报错，正常返回当前 diff）"}
             },"required":["text"]}
         }),
         json!({
