@@ -108,6 +108,14 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// 输入法状态与中英文切换（fcitx5-remote，不注入键盘、不弹权限门）
+    Ime {
+        /// status（默认）| toggle | en | zh | set
+        action: Option<String>,
+        /// action=set 时的输入法名，如 keyboard-us / pinyin / wowtype
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// 鼠标注入（尽力而为）
     Mouse {
         #[command(subcommand)]
@@ -387,6 +395,48 @@ async fn run(cmd: Cmd) -> Result<Value> {
             }
             let outcome = input::type_text(&text, &mode, paste_key.as_deref()).await?;
             Ok(serde_json::to_value(&outcome)?)
+        }
+        Cmd::Ime { action, name } => {
+            let action = action.unwrap_or_else(|| "status".into());
+            match action.as_str() {
+                "status" => {
+                    let status = input::ime_status().await;
+                    Ok(json!({"ok": true, "action": "status", "status": status}))
+                }
+                "toggle" => {
+                    gate::ensure_not_stopped()?;
+                    let out = input::ime_toggle().await?;
+                    Ok(
+                        json!({"ok": true, "action": out.action, "changed": out.changed, "status": out.status}),
+                    )
+                }
+                "en" => {
+                    gate::ensure_not_stopped()?;
+                    let out = input::ime_switch_en().await?;
+                    Ok(
+                        json!({"ok": true, "action": out.action, "changed": out.changed, "status": out.status}),
+                    )
+                }
+                "zh" => {
+                    gate::ensure_not_stopped()?;
+                    let out = input::ime_switch_zh().await?;
+                    Ok(
+                        json!({"ok": true, "action": out.action, "changed": out.changed, "status": out.status}),
+                    )
+                }
+                "set" => {
+                    gate::ensure_not_stopped()?;
+                    let name = name.as_deref().unwrap_or_default();
+                    if name.trim().is_empty() {
+                        anyhow::bail!("ime set 需要 --name <输入法名>，如 --name keyboard-us");
+                    }
+                    let out = input::ime_set(name).await?;
+                    Ok(
+                        json!({"ok": true, "action": out.action, "changed": out.changed, "status": out.status}),
+                    )
+                }
+                other => anyhow::bail!("未知 ime 动作 {other}（支持 status/toggle/en/zh/set）"),
+            }
         }
         Cmd::Gate { action } => match action {
             GateCmd::Stop => {

@@ -37,7 +37,7 @@ CLI：`agentdesk config get`（`trust` 字段显示当前是否处于免询问�
 
 | 工具 | 说明 |
 |---|---|
-| `session_stop` | 写入急停标志（无需参数）。之后 `key` / `type_text` / `mouse` / `ui_click` / `ui_focus` / `ui_set_text` 与粘贴回退全部立即被拒（含正在排队或倒计时的权限门请求），返回中英文提示。用户要求停下或发现操作偏离目标时立即调用 |
+| `session_stop` | 写入急停标志（无需参数）。之后 `key` / `type_text` / `mouse` / `ime` 切换（`status` 查询除外）/ `ui_click` / `ui_focus` / `ui_set_text` 与粘贴回退全部立即被拒（含正在排队或倒计时的权限门请求），返回中英文提示。用户要求停下或发现操作偏离目标时立即调用 |
 | `session_resume` | 删除急停标志，恢复正常流程（无需参数） |
 
 CLI：`agentdesk gate stop` / `agentdesk gate resume`（等价）。停止标志文件默认 `~/.cache/agentdesk/input-stopped`（JSON：`{stopped_ms, reason}`），`AGENTDESK_STOP_FLAG` 可改路径；标志存在即生效（fail-closed），与权限门是否启用无关。权限窗的「拒绝并停止」按钮等价于拒绝当前请求 + `session_stop`。
@@ -228,11 +228,31 @@ dry_run 返回：`{ok:true, dry_run:true, would:{tool:"key", keys, sequences, ga
 | `diff_wait_ms` | int | 默认 500；等待上限（0–1000） |
 | `expect_text` | string | 可选断言；快照出现该文本即提前结束轮询（仅 key 在文档中列出，四个执行工具均接受） |
 
-auto：ASCII 且 ≤40 字符 → 按键（自动临时切 fcitx5 英文键盘）；否则 → 剪贴板粘贴并还原。
+auto：ASCII 且 ≤40 字符 → 按键（按键路径在 fcitx5 当前输入法不是键盘布局、如 `wowtype`/`pinyin` 时，自动临时切到当前组的键盘布局，输完按原输入法名还原；已是键盘布局则不动）；否则 → 剪贴板粘贴并还原。
 
 CLI：`agentdesk type --text 'hello' [--mode paste] [--dry-run]`
 
 dry_run 返回：`would:{tool:"type_text", mode, chars, paste_key, target_window, input_stopped}`。
+
+## ime
+
+输入法（fcitx5）状态查询与中英文切换：直接走 `fcitx5-remote`（DBus），不注入键盘、不弹权限门、结果可查；切换类动作（`status` 除外）受全局急停约束。
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `action` | string | `status`（默认）/ `toggle` / `en` / `zh` / `set` |
+| `name` | string | `action=set` 时的输入法名（`fcitx5-remote -s`），如 `keyboard-us` / `pinyin` / `wowtype` |
+
+- `status`：返回 `{available, state, im, keyboard_layout}`。`state` 是 `fcitx5-remote` 状态数（0=关闭 1=inactive 2=active）；**注意状态数不能判断中英文**（`pinyin` 等中文引擎也可能是 2），看 `im` 与 `keyboard_layout`：`true`=键盘布局、字母直接进应用；`false`=会被输入法候选拦截。
+- `en`：切到当前输入法组的键盘布局（`profile` 的 `DefaultIM` 是 `keyboard-*` 用它，否则按 `Default Layout` 拼 `keyboard-<layout>`，兜底 `keyboard-us`）；已是键盘布局则不动（`changed:false`）。
+- `zh`：切到当前组内首个非键盘输入法（如 `wowtype`）；已是输入法引擎则不动。
+- `toggle`：等同 `fcitx5-remote -t`（active/inactive 互换，等价 Ctrl+Space）。多输入法组里 active 目标可能是上次选中的输入法（如 `pinyin`），**不保证一定是英文**；确定中英文请用 `en` / `zh`。
+- `set`：按输入法名切换；会改变用户 Ctrl+Space 的切换目标（如 `-s pinyin` 后 Ctrl+Space 在 `wowtype`/`pinyin` 间切换）。
+- 切换输入法**不要用 `key "ctrl+space"` 注入**：实测 COSMIC + GTK fcitx 模块下 fcitx5 收到并消费了组合键但不切换状态。
+
+CLI：`agentdesk ime`（status）/ `agentdesk ime toggle` / `agentdesk ime en` / `agentdesk ime zh` / `agentdesk ime set --name pinyin`
+
+返回：`status` → `{ok:true, action:"status", status:{available, state, im, keyboard_layout}}`；其余动作多一个 `changed`（本次是否真的改变了 `im`/`state`）。
 
 ## mouse
 

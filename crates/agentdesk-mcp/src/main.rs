@@ -425,6 +425,47 @@ async fn dispatch(name: &str, args: &Value) -> Result<ToolOutput> {
                 diff.as_deref(),
             )))
         }
+        "ime" => {
+            let action = get_str(args, "action").unwrap_or_else(|| "status".into());
+            match action.as_str() {
+                "status" => {
+                    let status = input::ime_status().await;
+                    Ok(ToolOutput::json(
+                        json!({"ok": true, "action": "status", "status": status}),
+                    ))
+                }
+                "toggle" => {
+                    gate::ensure_not_stopped()?;
+                    let out = input::ime_toggle().await?;
+                    Ok(ToolOutput::json(json!({
+                        "ok": true, "action": out.action, "changed": out.changed, "status": out.status
+                    })))
+                }
+                "en" => {
+                    gate::ensure_not_stopped()?;
+                    let out = input::ime_switch_en().await?;
+                    Ok(ToolOutput::json(json!({
+                        "ok": true, "action": out.action, "changed": out.changed, "status": out.status
+                    })))
+                }
+                "zh" => {
+                    gate::ensure_not_stopped()?;
+                    let out = input::ime_switch_zh().await?;
+                    Ok(ToolOutput::json(json!({
+                        "ok": true, "action": out.action, "changed": out.changed, "status": out.status
+                    })))
+                }
+                "set" => {
+                    gate::ensure_not_stopped()?;
+                    let name = require_str(args, "name")?;
+                    let out = input::ime_set(&name).await?;
+                    Ok(ToolOutput::json(json!({
+                        "ok": true, "action": out.action, "changed": out.changed, "status": out.status
+                    })))
+                }
+                other => bail!("未知 ime 动作 {other}（支持 status/toggle/en/zh/set）"),
+            }
+        }
         "mouse" => {
             let action = get_str(args, "action").unwrap_or_else(|| "move".into());
             let dry = get_bool(args, "dry_run").unwrap_or(false);
@@ -766,6 +807,14 @@ fn tool_defs() -> Vec<Value> {
             },"required":["text"]}
         }),
         json!({
+            "name": "ime",
+            "description": "输入法（fcitx5）状态与中英文切换：直接走 fcitx5 DBus（fcitx5-remote），不注入键盘、不弹权限门、结果可查。action=status 查询（state 0=关闭 1=inactive 2=active；注意状态数不能判断中英文，pinyin 等中文引擎也可能是 2，看 keyboard_layout：true=键盘布局、字母直接进应用；false=会被输入法候选拦截）；action=en 切到当前组的键盘布局（英文直输；已是键盘布局则不动）；action=zh 切到当前组内首个中文输入法（已是中文引擎则不动）；action=toggle 等同 fcitx5-remote -t（active/inactive 互换，多输入法组里 active 目标可能是上次选中的输入法，不保证一定是英文，确定中英文请用 en/zh）；action=set 按名字切（name 如 keyboard-us / pinyin / wowtype，会改变用户 Ctrl+Space 的切换目标）。切换输入法不要注入 Ctrl+Space（实测 COSMIC + GTK fcitx 模块下不生效）。",
+            "inputSchema": {"type":"object","properties":{
+                "action":{"type":"string","enum":["status","toggle","en","zh","set"],"default":"status"},
+                "name":{"type":"string","description":"action=set 时的输入法名（fcitx5-remote -s），如 keyboard-us / pinyin / wowtype"}
+            }}
+        }),
+        json!({
             "name": "mouse",
             "description": "鼠标注入（尽力而为）：action=move（相对 dx/dy 或 absolute+x/y）| click（button=left/right/middle，count 次数）。COSMIC 下注入常对 libcosmic 应用无效，优先用 ui_click。dry_run=true 时只校验并返回动作摘要，不注入、不弹权限门。",
             "inputSchema": {"type":"object","properties":{
@@ -808,7 +857,7 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "session_stop",
-            "description": "全局急停：写入停止标志，之后 key / type_text / mouse / ui_click / ui_focus / ui_set_text 与粘贴回退全部被拒绝（包括正在排队的权限门请求），直到 session_resume。用户要求停下或你发现操作偏离目标时立即调用。",
+            "description": "全局急停：写入停止标志，之后 key / type_text / mouse / ime 切换 / ui_click / ui_focus / ui_set_text 与粘贴回退全部被拒绝（包括正在排队的权限门请求），直到 session_resume。用户要求停下或你发现操作偏离目标时立即调用。",
             "inputSchema": {"type":"object","properties":{}}
         }),
         json!({

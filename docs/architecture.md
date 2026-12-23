@@ -7,7 +7,7 @@
 │ MCP 客户端（Qoder / Claude Code / Cline …）        │
 │   JSON-RPC 2.0 over stdio                        │
 ├──────────────────────────────────────────────────┤
-│ agentdesk-mcp（15 个工具，自有最小 MCP 实现）       │
+│ agentdesk-mcp（16 个工具，自有最小 MCP 实现）       │
 │ agentdesk（CLI，等价能力，JSON 输出）              │
 ├──────────────────────────────────────────────────┤
 │ agentdesk-core                                   │
@@ -51,7 +51,8 @@
 
 - `ydotool`（uinput 内核级），Wayland 全桌面通用；`ydotoold` 需运行且 `/dev/uinput` 可写（Pop!_OS 对已登录用户默认有 uaccess ACL）。
 - 组合键解析为 `码:1 码:0` 序列，修饰键先按后放。
-- 文本输入选路：短 ASCII → `ydotool type`（临时把 fcitx5 切到英文键盘，完成后切回）；中文/长文本 → 剪贴板粘贴（保存并还原原剪贴板内容）。
+- 文本输入选路：短 ASCII → `ydotool type`（按 fcitx5 状态检测：当前输入法不是 `keyboard-*` 布局时，临时切到当前组键盘布局，输完按原输入法名还原）；中文/长文本 → 剪贴板粘贴（保存并还原原剪贴板内容）。
+- 输入法切换：`ime` 工具 / CLI 通过 `fcitx5-remote`（DBus）查询状态与中英切换（`en`/`zh`/`toggle`/`set`），不注入键盘、不弹权限门；键盘布局名与中文输入法名从 `~/.config/fcitx5/profile` 当前组解析（`DefaultIM` / `Default Layout` / 组内 Items 首个非 `keyboard-*`），`type_text` 按键路径复用同一套逻辑。
 - 鼠标：uinput 只有相对移动，无光标查询；COSMIC 下部分应用不吃注入事件，故仅作兜底。
 - 预演：`key` / `type_text` / `mouse` 的 `plan_keys` / `plan_type` / `mouse_button_code` 只做解析与校验，返回执行计划，不触碰 ydotool/剪贴板/权限门。
 

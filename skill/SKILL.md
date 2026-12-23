@@ -1,6 +1,6 @@
 ---
 name: agentdesk
-description: 桌面交互层（截图、无障碍 UI 树、屏幕高亮标注、键鼠注入、剪贴板、等待）。当任务需要查看屏幕内容、找到并点击界面按钮/菜单、向输入框写文字、向用户指出界面上某处、切换或等待窗口、做 GUI 自动化验证时，优先使用 agentdesk 的 MCP 工具（doctor/screenshot/windows/ui_snapshot/ui_click/ui_set_text/ui_focus/key/type_text/clipboard/wait_for/highlight/session_stop/session_resume）或同名 CLI，而不是截图后猜坐标、也不要手拼 ydotool/xdotool 命令。
+description: 桌面交互层（截图、无障碍 UI 树、屏幕高亮标注、键鼠注入、输入法切换、剪贴板、等待）。当任务需要查看屏幕内容、找到并点击界面按钮/菜单、向输入框写文字、切换中英文输入法、向用户指出界面上某处、切换或等待窗口、做 GUI 自动化验证时，优先使用 agentdesk 的 MCP 工具（doctor/screenshot/windows/ui_snapshot/ui_click/ui_set_text/ui_focus/key/type_text/ime/clipboard/wait_for/highlight/session_stop/session_resume）或同名 CLI，而不是截图后猜坐标、也不要手拼 ydotool/xdotool 命令。
 ---
 
 # agentdesk 使用指南
@@ -22,6 +22,7 @@ description: 桌面交互层（截图、无障碍 UI 树、屏幕高亮标注、
 
 - `key`：组合键。单个 `"ctrl+v"` 或序列 `["ctrl+l","enter"]`；`gap_ms` 控制步骤间隔（展开弹层/下拉框后建议 ≥800ms）
 - `type_text`：`mode:"auto"` 短 ASCII 走按键、中文/长文本走"剪贴板+粘贴"并自动还原剪贴板；终端窗口粘贴用 `paste_key:"ctrl+shift+v"`
+- `ime`：输入法状态与中英文切换（走 fcitx5 DBus，不弹权限门）：`status` 查询、`en` 切英文键盘布局、`zh` 切中文输入法、`toggle` 等同 Ctrl+Space（多输入法组里不保证是英文）、`set` 按名字切。**不要用 `key "ctrl+space"` 切输入法**（实测不生效）
 - `ui_set_text` 优先用无障碍 EditableText 直接设值，失败自动回退粘贴
 - `clipboard`：`get` / `set`
 - **预演**：`key` / `type_text` / `mouse` 传 `dry_run:true`（CLI `--dry-run`）只校验参数并返回执行计划（按键序列、输入模式与字符数、鼠标动作、目标窗口、是否急停），不注入、不弹窗、不改剪贴板
@@ -50,7 +51,7 @@ description: 桌面交互层（截图、无障碍 UI 树、屏幕高亮标注、
 | `highlight` 没看到标注 | `doctor` 看截图与图形会话；确认坐标是逻辑屏幕坐标（与 snapshot bbox 一致）；默认 2.5s 后消失，可调大 `duration_ms` |
 | `ydotool` 报错 | `systemctl --user start ydotoold`（或运行 install/install.sh） |
 | 截图失败 | `doctor` 看 cosmic-screenshot 一项；确认在图形会话内（有 WAYLAND_DISPLAY） |
-| 键盘输入被输入法拦截 | 已内置：按键路径自动临时切 fcitx5 英文键盘；中文统一走粘贴 |
+| 键盘输入被输入法拦截 | 已内置：按键路径按 fcitx5 状态自动临时切到键盘布局并还原原输入法；中文统一走粘贴；要主动切中英文用 `ime`（`en`/`zh`），不要注入 Ctrl+Space |
 
 ## CLI 等价用法（无 MCP 的智能体）
 
@@ -61,6 +62,7 @@ agentdesk snapshot --app chrome --query 保存
 agentdesk click 's1712345678-1234:0/2/1'
 agentdesk set-text 's1712345678-1234:0/2/1' --text '你好'
 agentdesk key "ctrl+v" --dry-run
+agentdesk ime en            # 切英文键盘布局；agentdesk ime / ime zh / ime toggle / ime set --name pinyin
 agentdesk highlight --element-id 's1712345678-1234:0/2/1' --text "点这里"
 agentdesk gate stop && agentdesk gate resume   # 全局急停 / 恢复
 agentdesk wait --text 完成 --timeout-ms 20000

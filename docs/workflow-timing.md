@@ -62,7 +62,8 @@
 
 - 前置：全局急停检查 + **输入权限门**（弹窗确认；用户接受后 5 分钟免询问窗口内直接放行，开销为 0）。
 - `key`：组合键展开为 `码:1 码:0` 序列交 `ydotool key`（uinput 内核级注入）。
-- `type_text` auto 选路：短 ASCII（≤40 字符）走 `ydotool type`（自动临时切走 fcitx5 拼音）；中文/长文本走剪贴板粘贴 + `ctrl+v` + 还原剪贴板，固定等待约 580ms。
+- `type_text` auto 选路：短 ASCII（≤40 字符）走 `ydotool type`（按 fcitx5 状态检测，当前输入法不是 `keyboard-*` 布局时临时切到当前组键盘布局，输完按原输入法名还原，切/还原各一次 `fcitx5-remote -s` + 120ms 固定等待，约 +130ms）；中文/长文本走剪贴板粘贴 + `ctrl+v` + 还原剪贴板，固定等待约 580ms。
+- `ime`：约 10ms（2–3 次 `fcitx5-remote` 进程调用，DBus，直连 fcitx5；不弹权限门；`status` 不受急停限制）。
 
 ### mouse — 约 60ms/次点击，仅兜底
 

@@ -28,10 +28,7 @@ agentdesk doctor --fix --pretty
    KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
    ```
    或者以 root 启动：`sudo ydotoold --socket-path=$XDG_RUNTIME_DIR/.ydotool_socket --socket-perm=0600`。
-3. 输入法拦截：fcitx5 的拼音引擎会吞掉 `ydotool type` 的字母。agentdesk 的 `type` 命令会自动临时切到 `keyboard-us` 再切回；如果中途被中断导致输入法停在英文状态，手动执行：
-   ```bash
-   fcitx5-remote -s pinyin
-   ```
+3. 输入法拦截：fcitx5 的输入法引擎会吞掉 `ydotool type` 的字母。agentdesk 的 `type` 命令按 `fcitx5-remote -n` 状态检测（当前不是 `keyboard-*` 布局、如 `wowtype`/`pinyin` 时）自动临时切到当前组键盘布局，输完按原输入法名还原；如果中途被中断导致输入法停在非预期状态，用 `agentdesk ime status` 查看、`agentdesk ime zh` / `agentdesk ime en` 手动切换（或 `fcitx5-remote -s pinyin`）。切中英文不要用 `key "ctrl+space"` 注入：实测 COSMIC + GTK fcitx 模块下 fcitx5 会消费组合键但不切换。
 4. 焦点不对：注入发往当前焦点窗口。先用 `agentdesk focus <element_id>` 或 `ui_click` 把焦点弄对。
 
 ## 鼠标移动/点击无效

@@ -203,8 +203,149 @@ pub async fn send_sequence(combos: &[String], gap_ms: u64) -> Result<Vec<String>
     Ok(plan.sequences)
 }
 
-async fn current_fcitx_layout() -> Option<String> {
-    let out = run_cmd("fcitx5-remote", &["-n"], Duration::from_secs(2))
+// ---------- fcitx5 输入法（通过 fcitx5-remote 走 DBus，不注入键盘） ----------
+
+/// 是否为键盘布局输入法（`keyboard-*`，字母会直接进应用、不被输入法候选拦截）。
+pub fn is_keyboard_layout(name: &str) -> bool {
+    name.starts_with("keyboard-")
+}
+
+/// fcitx5 profile 里的一个输入法组（~/.config/fcitx5/profile）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FcitxGroup {
+    pub id: usize,
+    pub name: String,
+    pub default_layout: Option<String>,
+    pub default_im: Option<String>,
+    /// 组内输入法列表（按 Items/N 的 N 升序）。
+    pub items: Vec<String>,
+}
+
+/// 解析 fcitx5 profile（INI 风格，只看 Groups/* 段）。返回按组 id 升序的组列表。
+pub fn parse_fcitx_profile(text: &str) -> Vec<FcitxGroup> {
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Acc {
+        name: String,
+        default_layout: Option<String>,
+        default_im: Option<String>,
+        items: BTreeMap<usize, String>,
+    }
+
+    let mut groups: BTreeMap<usize, Acc> = BTreeMap::new();
+    let mut section = String::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = inner.trim().to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let Some(rest) = section.strip_prefix("Groups/") else {
+            continue;
+        };
+        if let Ok(gid) = rest.parse::<usize>() {
+            // [Groups/<gid>]
+            let g = groups.entry(gid).or_default();
+            match key {
+                "Name" => g.name = value.to_string(),
+                "Default Layout" => {
+                    g.default_layout = (!value.is_empty()).then(|| value.to_string())
+                }
+                "DefaultIM" => g.default_im = (!value.is_empty()).then(|| value.to_string()),
+                _ => {}
+            }
+        } else {
+            // [Groups/<gid>/Items/<iid>]
+            let mut parts = rest.split('/');
+            if let (Some(gid), Some("Items"), Some(iid)) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                if let (Ok(gid), Ok(iid)) = (gid.parse::<usize>(), iid.parse::<usize>())
+                    && key == "Name"
+                    && !value.is_empty()
+                {
+                    groups
+                        .entry(gid)
+                        .or_default()
+                        .items
+                        .insert(iid, value.to_string());
+                }
+            }
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(id, a)| FcitxGroup {
+            id,
+            name: a.name,
+            default_layout: a.default_layout,
+            default_im: a.default_im,
+            items: a.items.into_values().collect(),
+        })
+        .collect()
+}
+
+/// 选出当前组：优先按 `fcitx5-remote -q` 返回的组名匹配，否则取 id=0/第一个组。
+pub fn select_fcitx_group<'a>(
+    groups: &'a [FcitxGroup],
+    current: Option<&str>,
+) -> Option<&'a FcitxGroup> {
+    current
+        .and_then(|name| groups.iter().find(|g| g.name == name))
+        .or_else(|| groups.iter().find(|g| g.id == 0))
+        .or_else(|| groups.first())
+}
+
+/// 组内应切到的键盘布局输入法名（DefaultIM 是 keyboard-* 则用它，否则按 Default Layout 拼，最后回退 keyboard-us）。
+fn keyboard_im_of(group: Option<&FcitxGroup>) -> String {
+    if let Some(g) = group {
+        if let Some(im) = g.default_im.as_deref().filter(|n| is_keyboard_layout(n)) {
+            return im.to_string();
+        }
+        if let Some(layout) = g.default_layout.as_deref().filter(|l| !l.is_empty()) {
+            return format!("keyboard-{layout}");
+        }
+    }
+    "keyboard-us".to_string()
+}
+
+/// 组内首个非键盘布局输入法（中文引擎），用于切到中文。
+fn ime_im_of(group: Option<&FcitxGroup>) -> Option<String> {
+    group?
+        .items
+        .iter()
+        .find(|n| !is_keyboard_layout(n))
+        .cloned()
+}
+
+fn fcitx_profile_path() -> Option<std::path::PathBuf> {
+    if let Some(cfg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(std::path::PathBuf::from(cfg).join("fcitx5/profile"));
+    }
+    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/fcitx5/profile"))
+}
+
+fn load_fcitx_groups() -> Vec<FcitxGroup> {
+    let Some(path) = fcitx_profile_path() else {
+        return Vec::new();
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse_fcitx_profile(&text),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// 执行 `fcitx5-remote <args>`，成功且输出非空时返回去空白后的 stdout。
+async fn fcitx_remote(args: &[&str]) -> Option<String> {
+    let out = run_cmd("fcitx5-remote", args, Duration::from_secs(2))
         .await
         .ok()?;
     if !out.ok() {
@@ -212,6 +353,135 @@ async fn current_fcitx_layout() -> Option<String> {
     }
     let s = out.stdout.trim().to_string();
     (!s.is_empty()).then_some(s)
+}
+
+/// `fcitx5-remote` 无参数输出：0=关闭 1=inactive 2=active。
+async fn fcitx_state() -> Option<u8> {
+    fcitx_remote(&[]).await?.parse::<u8>().ok()
+}
+
+/// 当前输入法名（`fcitx5-remote -n`，如 wowtype / pinyin / keyboard-us）。
+async fn fcitx_im_name() -> Option<String> {
+    fcitx_remote(&["-n"]).await
+}
+
+/// 当前输入法组名（`fcitx5-remote -q`）。
+async fn fcitx_group_name() -> Option<String> {
+    fcitx_remote(&["-q"]).await
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImeStatus {
+    pub available: bool,
+    /// fcitx5 状态数：0=关闭 1=inactive 2=active；fcitx5 不可用时为 null。
+    /// 注意：状态数不能直接判断中英文（pinyin 等中文引擎也可以是 2），看 im / keyboard_layout。
+    pub state: Option<u8>,
+    /// 当前输入法名（如 wowtype / pinyin / keyboard-us）
+    pub im: Option<String>,
+    /// 当前是否键盘布局（true=字母直接进应用；false=会被输入法候选拦截）
+    pub keyboard_layout: bool,
+}
+
+pub async fn ime_status() -> ImeStatus {
+    let state = fcitx_state().await;
+    let im = fcitx_im_name().await;
+    let keyboard_layout = im.as_deref().map(is_keyboard_layout).unwrap_or(false);
+    ImeStatus {
+        available: state.is_some(),
+        state,
+        im,
+        keyboard_layout,
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImeOutcome {
+    pub action: String,
+    /// 本次操作是否真的改变了状态（im 或 state 有变化）
+    pub changed: bool,
+    pub status: ImeStatus,
+}
+
+async fn ime_apply(action: &str, args: &[&str]) -> Result<ImeOutcome> {
+    let before = ime_status().await;
+    if !before.available {
+        bail!("fcitx5 不可用（确认 fcitx5 正在运行且 fcitx5-remote 在 PATH）");
+    }
+    let out = run_cmd("fcitx5-remote", args, Duration::from_secs(2))
+        .await
+        .context("fcitx5-remote 不可用（确认已安装 fcitx5）")?;
+    if !out.ok() {
+        bail!(
+            "fcitx5-remote {} 失败: {}",
+            args.join(" "),
+            out.stderr.trim()
+        );
+    }
+    let status = ime_status().await;
+    let changed = before.state != status.state || before.im != status.im;
+    Ok(ImeOutcome {
+        action: action.to_string(),
+        changed,
+        status,
+    })
+}
+
+/// 活跃/非活跃状态互换（`fcitx5-remote -t`，等价 Ctrl+Space）。
+/// 注意：多输入法组里 active 目标可能是上次选中的输入法（如 pinyin），不保证一定是英文；
+/// 要确定切到英文/中文请用 [`ime_switch_en`] / [`ime_switch_zh`]。
+pub async fn ime_toggle() -> Result<ImeOutcome> {
+    ime_apply("toggle", &["-t"]).await
+}
+
+/// 按输入法名切换（`fcitx5-remote -s <name>`，如 keyboard-us / pinyin / wowtype）。
+pub async fn ime_set(name: &str) -> Result<ImeOutcome> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(|c| c.is_whitespace()) {
+        bail!("输入法名无效: {name:?}");
+    }
+    ime_apply("set", &["-s", name]).await
+}
+
+/// 切到键盘布局（英文直输）。已经是键盘布局时不动。
+pub async fn ime_switch_en() -> Result<ImeOutcome> {
+    let before = ime_status().await;
+    if !before.available {
+        bail!("fcitx5 不可用（确认 fcitx5 正在运行且 fcitx5-remote 在 PATH）");
+    }
+    if before.keyboard_layout {
+        return Ok(ImeOutcome {
+            action: "en".into(),
+            changed: false,
+            status: before,
+        });
+    }
+    let groups = load_fcitx_groups();
+    let cur = fcitx_group_name().await;
+    let target = keyboard_im_of(select_fcitx_group(&groups, cur.as_deref()));
+    ime_apply("en", &["-s", &target]).await
+}
+
+/// 切到当前组内首个中文输入法。已经是中文引擎时不动。
+pub async fn ime_switch_zh() -> Result<ImeOutcome> {
+    let before = ime_status().await;
+    if !before.available {
+        bail!("fcitx5 不可用（确认 fcitx5 正在运行且 fcitx5-remote 在 PATH）");
+    }
+    if !before.keyboard_layout {
+        return Ok(ImeOutcome {
+            action: "zh".into(),
+            changed: false,
+            status: before,
+        });
+    }
+    let groups = load_fcitx_groups();
+    let cur = fcitx_group_name().await;
+    let Some(target) = ime_im_of(select_fcitx_group(&groups, cur.as_deref())) else {
+        bail!(
+            "fcitx5 profile 当前组里没有非键盘输入法，无法切到中文（检查 ~/.config/fcitx5/profile）"
+        );
+    };
+    ime_apply("zh", &["-s", &target]).await
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -260,7 +530,7 @@ pub fn plan_type(text: &str, mode: &str, paste_key: Option<&str>) -> Result<Type
 
 /// 文本输入。mode:
 /// - "auto"（默认）：短 ASCII 走 uinput 按键，其余走剪贴板粘贴
-/// - "keys"：强制 ydotool type（自动规避 fcitx5 拼音拦截）
+/// - "keys"：强制 ydotool type（按 fcitx5 状态自动临时切到键盘布局并还原原输入法）
 /// - "paste"：强制剪贴板 + paste_key（默认 ctrl+v）
 pub async fn type_text(text: &str, mode: &str, paste_key: Option<&str>) -> Result<TypeOutcome> {
     let plan = plan_type(text, mode, paste_key)?;
@@ -271,23 +541,27 @@ pub async fn type_text(text: &str, mode: &str, paste_key: Option<&str>) -> Resul
     ))
     .await?;
     if plan.mode == "keys" {
-        let prev = current_fcitx_layout().await;
-        let was_pinyin = prev
+        // 输入法规避：当前是输入法引擎（非 keyboard-* 布局，如 wowtype/pinyin）时，
+        // 临时切到当前组的键盘布局，输完按原名还原（不假设名字一定是 pinyin）。
+        let prev_im = fcitx_im_name().await;
+        let intercepting = prev_im
             .as_deref()
-            .map(|p| p.contains("pinyin"))
+            .map(|n| !is_keyboard_layout(n))
             .unwrap_or(false);
-        if was_pinyin {
-            let _ = run_cmd(
-                "fcitx5-remote",
-                &["-s", "keyboard-us"],
-                Duration::from_secs(2),
-            )
-            .await;
+        let mut switched = false;
+        if intercepting {
+            let groups = load_fcitx_groups();
+            let cur = fcitx_group_name().await;
+            let target = keyboard_im_of(select_fcitx_group(&groups, cur.as_deref()));
+            let _ = run_cmd("fcitx5-remote", &["-s", &target], Duration::from_secs(2)).await;
             crate::util::sleep_ms(120).await;
+            switched = true;
         }
         let r = run_cmd("ydotool", &["type", "--", text], Duration::from_secs(20)).await;
-        if was_pinyin {
-            let _ = run_cmd("fcitx5-remote", &["-s", "pinyin"], Duration::from_secs(2)).await;
+        if switched {
+            if let Some(prev) = prev_im.as_deref() {
+                let _ = run_cmd("fcitx5-remote", &["-s", prev], Duration::from_secs(2)).await;
+            }
         }
         let out = r.context("ydotool 不可用（确认已安装且 ydotoold 正在运行）")?;
         if !out.ok() {
@@ -444,5 +718,76 @@ mod tests {
         assert_eq!(mouse_button_code("").unwrap(), "0x00");
         assert_eq!(mouse_button_code("right").unwrap(), "0x01");
         assert!(mouse_button_code("side").is_err());
+    }
+
+    const SAMPLE_PROFILE: &str = "\
+[Groups/0]
+# Group Name
+Name=默认
+# Layout
+Default Layout=us
+# Default Input Method
+DefaultIM=keyboard-us
+
+[Groups/0/Items/0]
+# Name
+Name=wowtype
+# Layout
+Layout=
+
+[Groups/0/Items/1]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/2]
+Name=pinyin
+Layout=
+
+[Groups/1]
+Name=第二组
+Default Layout=de
+DefaultIM=
+
+[Groups/1/Items/0]
+Name=keyboard-de
+
+[GroupOrder]
+0=默认
+1=第二组
+";
+
+    #[test]
+    fn profile_parsing_and_resolution() {
+        let groups = parse_fcitx_profile(SAMPLE_PROFILE);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].id, 0);
+        assert_eq!(groups[0].name, "默认");
+        assert_eq!(groups[0].default_layout.as_deref(), Some("us"));
+        assert_eq!(groups[0].default_im.as_deref(), Some("keyboard-us"));
+        assert_eq!(groups[0].items, vec!["wowtype", "keyboard-us", "pinyin"]);
+        assert_eq!(groups[1].default_im, None);
+        assert_eq!(groups[1].items, vec!["keyboard-de"]);
+
+        let g0 = select_fcitx_group(&groups, Some("默认")).unwrap();
+        assert_eq!(g0.id, 0);
+        let g1 = select_fcitx_group(&groups, Some("第二组")).unwrap();
+        assert_eq!(g1.id, 1);
+        let gx = select_fcitx_group(&groups, Some("不存在")).unwrap();
+        assert_eq!(gx.id, 0);
+        assert_eq!(select_fcitx_group(&groups, None).unwrap().id, 0);
+
+        assert!(is_keyboard_layout("keyboard-us"));
+        assert!(is_keyboard_layout("keyboard-de"));
+        assert!(!is_keyboard_layout("wowtype"));
+        assert!(!is_keyboard_layout("pinyin"));
+
+        assert_eq!(keyboard_im_of(Some(g0)), "keyboard-us");
+        assert_eq!(keyboard_im_of(Some(g1)), "keyboard-de");
+        assert_eq!(keyboard_im_of(None), "keyboard-us");
+        assert_eq!(ime_im_of(Some(g0)).as_deref(), Some("wowtype"));
+        assert_eq!(ime_im_of(Some(g1)), None);
+        assert_eq!(ime_im_of(None), None);
+
+        assert!(parse_fcitx_profile("").is_empty());
     }
 }

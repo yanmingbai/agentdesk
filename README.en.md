@@ -37,7 +37,7 @@ GUI automation for agents is painful today:
 
 agentdesk's approach: **use the accessibility (AT-SPI) UI tree as the primary path** — locate widgets by text and invoke their actions directly, no screenshots, no coordinates. Screenshots and raw input injection are fallbacks only, and all injection passes through the permission gate first.
 
-## Tools (15)
+## Tools (16)
 
 | Tool | Purpose |
 |---|---|
@@ -50,6 +50,7 @@ agentdesk's approach: **use the accessibility (AT-SPI) UI tree as the primary pa
 | `ui_focus` | Move focus to an element; observation-checked first |
 | `key` | Key combos via kernel-level uinput (reliable on Wayland); supports `dry_run` preview |
 | `type_text` | Text input: short ASCII via keys, CJK via clipboard-paste with restore; supports `dry_run` |
+| `ime` | Input-method status and CJK/English switching (fcitx5 DBus: `status`/`en`/`zh`/`toggle`/`set`); no key injection, no permission gate |
 | `mouse` | Mouse move/click (best effort; warns that coordinate clicks are unreliable); supports `dry_run` |
 | `clipboard` | Read/write clipboard |
 | `wait_for` | Poll until text or a window appears |

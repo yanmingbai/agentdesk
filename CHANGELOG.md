@@ -6,6 +6,7 @@
 
 ### 新增
 
+- 输入法切换工具 `ime`（MCP 工具与 CLI `agentdesk ime`）：走 `fcitx5-remote`（DBus）查询状态与中英文切换，不注入键盘、不弹权限门、结果可查；`action=status`（返回 `available/state/im/keyboard_layout`，状态数不能判断中英文，看 `im`/`keyboard_layout`）、`en`（切到当前组键盘布局）、`zh`（切到当前组内首个中文输入法）、`toggle`（等同 `fcitx5-remote -t`，多输入法组里不保证是英文）、`set`（按名字切，`name` 如 `keyboard-us`/`pinyin`/`wowtype`）；键盘布局名与中文输入法名从 `~/.config/fcitx5/profile` 当前组解析；切换类动作受全局急停约束，`status` 不受限。实测：COSMIC + GTK fcitx 模块下注入 `ctrl+space` 会被 fcitx5 消费但不切换状态，故不用按键注入方案
 - 观测绑定校验：`ui_click` / `ui_focus` / `ui_set_text`（CLI `click` / `focus` / `set-text`）执行前读取目标节点当前的名称与角色，与快照记录不一致或节点已不可访问时拒绝并提示重新 `ui_snapshot`；元素名称本身动态变化时可传 `force: true` / `--force` 跳过
 - 输入预演（dry-run）：`key` / `type_text` / `mouse` 支持 `dry_run: true`（CLI `--dry-run`），只做参数校验并返回执行计划（将发送的按键与 uinput 序列 / 输入模式与字符数 / 鼠标动作、目标窗口、是否处于急停），不注入事件、不弹权限门、不改剪贴板
 - 全局急停开关：`agentdesk gate stop` / `agentdesk gate resume`（标志文件 `~/.cache/agentdesk/input-stopped`，`AGENTDESK_STOP_FLAG` 可覆盖；实现位于 core 的 `gate` 模块，CLI 仅暴露运维入口）；生效期间 fail-closed 拒绝一切输入注入与无障碍 UI 动作并给出中英文提示；MCP 工具 `session_stop` / `session_resume`；权限窗新增「拒绝并停止 / Reject & Stop」按钮（拒绝当前请求并写入停止标志），倒计时期间检测到外部急停（如 CLI `gate stop`）时自动按拒绝退出
@@ -16,9 +17,11 @@
 ### 文档
 
 - 更新 README / README.en / `docs/tools.md` / `docs/architecture.md` / `docs/troubleshooting.md` / `skill/SKILL.md`：工具数 12 → 15，补充 `highlight`、全局急停、观测绑定校验与 dry-run 说明
+- 更新 README / README.en / `docs/tools.md` / `docs/architecture.md` / `docs/troubleshooting.md` / `docs/workflow-timing.md` / `skill/SKILL.md`：工具数 15 → 16，补充 `ime` 输入法切换说明与 `type_text` 按状态规避输入法的新行为
 
 ### 修复
 
+- `type_text` 按键路径的输入法规避从「`fcitx5-remote -n` 输出包含 `pinyin` 才算」改为按状态判断：当前输入法名不是 `keyboard-*` 布局（如 `wowtype`/`pinyin`）即临时切到当前组键盘布局，输完按**原输入法名**还原（不再硬编码 `pinyin`，也不再漏掉 `wowtype` 等其他中文引擎）；已是键盘布局时不做任何切换
 - `highlight` 用 `element_id` 定位时，对 Chromium/Electron 系应用（AT-SPI 工具包名为 `Chromium`，如 Qoder、Chrome）在缩放显示器上上报的物理像素坐标自动除以缩放比换算回逻辑坐标（仅在所有启用显示器缩放一致时），修复 150% 缩放下高亮框偏移 ×1.5 的问题
 - `highlight` 拉起浮层的子进程 stdout 重定向到 null，避免占用 CLI/MCP 调用方的 stdout 管道导致调用方等待标注结束才收到 EOF
 
